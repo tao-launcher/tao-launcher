@@ -1,7 +1,7 @@
 # Tao 实现状态
 
 - 更新：2026-12-17
-- 当前提供 macOS 启动器 0.4.3 本地测试包，使用临时签名，尚未公证或发布。
+- 当前版本为 0.4.3。macOS 安装包使用临时签名，尚未进行 Apple 公证。
 - 编译：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、前端 `pnpm --filter @tao/desktop build` 通过
 
 ---
@@ -14,6 +14,7 @@
 - [x] Tauri v2 + Vue 3 + TypeScript + Vite + pnpm
 - [x] workspace Cargo / pnpm / rust-toolchain
 - [x] CI 检查 Rust 格式、Clippy、工作区测试、SDK 与示例文件一致性、桌面端交互逻辑测试及生产构建
+- [x] 推送到 `master` 后通过 CI，自动公开发布通用 DMG 和同一提交的源码 ZIP。
 - [x] Tao 应用图标（824 网格）与菜单栏 template 图标
 - [x] 开发者可在本地 `.cargo/config.toml` 中配置 Cargo 镜像，仓库不指定镜像。
 

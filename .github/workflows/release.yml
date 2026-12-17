@@ -1,74 +1,109 @@
 name: release
 
-# 推送 v* tag 触发，例如 v0.1.0。
-# tag 必须与 apps/desktop/src-tauri/tauri.conf.json 的 version 一致。
 on:
   push:
+    branches: [master]
     tags: ["v*"]
 
 permissions:
-  contents: write
-
-concurrency:
-  group: release-${{ github.ref }}
-  cancel-in-progress: false
+  contents: read
 
 jobs:
+  checks:
+    uses: ./.github/workflows/ci.yml
+
   release:
+    needs: checks
     runs-on: macos-15
     timeout-minutes: 60
+    permissions:
+      contents: write
+    concurrency:
+      group: publish-macos
+      cancel-in-progress: false
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
 
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+      - name: Select release tag and archive the exact source commit
+        id: package
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(jq -er '.version' apps/desktop/src-tauri/tauri.conf.json)
+          commit=$(git rev-parse HEAD)
+          tag="v$version"
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "$tag" ]]; then
+            echo "::error::Expected tag $tag for this app version"
+            exit 1
+          fi
+
+          # A new master commit must never move an existing version tag.
+          if git show-ref --verify --quiet "refs/tags/$tag" &&
+             [[ "$(git rev-parse "refs/tags/$tag^{commit}")" != "$commit" ]]; then
+            tag="$tag-build.${commit:0:12}"
+          fi
+          if git show-ref --verify --quiet "refs/tags/$tag" &&
+             [[ "$(git rev-parse "refs/tags/$tag^{commit}")" != "$commit" ]]; then
+            echo "::error::Tag $tag already points to another commit"
+            exit 1
+          fi
+
+          source="$RUNNER_TEMP/Tao_${version}_source.zip"
+          git archive --format=zip --prefix="Tao_${version}/" -o "$source" "$commit"
+          unzip -tq "$source"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "source=$source" >> "$GITHUB_OUTPUT"
+
+      - uses: pnpm/action-setup@v4
         with:
           version: 9.15.1
 
-      - name: Setup Node
-        uses: actions/setup-node@v4
+      - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: pnpm
 
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - name: Install both macOS targets for the project toolchain
+        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
 
-      - name: Rust cache
-        uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@v2
 
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+      - run: pnpm install --frozen-lockfile
 
-      - name: Verify tag matches app version
-        run: |
-          app_version="$(jq -r '.version' apps/desktop/src-tauri/tauri.conf.json)"
-          tag_version="${GITHUB_REF_NAME#v}"
-          if [ "$app_version" != "$tag_version" ]; then
-            echo "::error::Tag ${GITHUB_REF_NAME} does not match tauri.conf.json version ${app_version}"
-            exit 1
-          fi
-
-      - name: Build and publish DMG
-        uses: tauri-apps/tauri-action@v0
+      - name: Build and verify the universal macOS DMG
+        id: macos
+        shell: bash
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # 签名/公证：配置以下 secrets 后取消注释。
-          # APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          # APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          # APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          # APPLE_ID: ${{ secrets.APPLE_ID }}
-          # APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-          # APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        with:
-          projectPath: apps/desktop
-          tagName: ${{ github.ref_name }}
-          releaseName: "Tao ${{ github.ref_name }}"
-          releaseBody: "Tao ${{ github.ref_name }} — macOS 14+。下载下方 DMG 安装。"
-          releaseDraft: true
-          prerelease: false
-          includeUpdaterJson: false
-          args: --target universal-apple-darwin
+          APPLE_SIGNING_IDENTITY: "-"
+        run: |
+          set -euo pipefail
+          pnpm --filter @tao/desktop tauri build --ci --target universal-apple-darwin --bundles dmg
+          output=target/universal-apple-darwin/release
+          lipo "$output/tao-desktop" -verify_arch arm64 x86_64
+          images=("$output"/bundle/dmg/*.dmg)
+          [[ ${#images[@]} == 1 && -s "${images[0]}" ]]
+          hdiutil verify "${images[0]}"
+          echo "dmg=${images[0]}" >> "$GITHUB_OUTPUT"
+
+      - name: Publish both packages together
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.package.outputs.tag }}
+          SOURCE: ${{ steps.package.outputs.source }}
+          DMG: ${{ steps.macos.outputs.dmg }}
+        run: |
+          set -euo pipefail
+          if ! gh release view "$TAG" --json id >/dev/null 2>&1; then
+            gh release create "$TAG" "$DMG" "$SOURCE" \
+              --target "$(git rev-parse HEAD)" --title "Tao $TAG" \
+              --notes "适用于 macOS 14 及以上版本，支持 Apple Silicon 和 Intel。DMG 使用临时签名，未经 Apple 公证。源码 ZIP 与安装包来自同一提交。"
+          fi
+          # A rerun may find a completed release. Never overwrite its assets.
+          gh release view "$TAG" --json isDraft,assets,url |
+            jq -er --arg dmg "${DMG##*/}" --arg src "${SOURCE##*/}" '
+              select(.isDraft == false and
+                ([.assets[] | select(.size > 0) | .name] | sort) == ([$dmg, $src] | sort)) | .url'

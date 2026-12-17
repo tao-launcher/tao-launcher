@@ -123,7 +123,15 @@ pnpm --filter @tao/desktop tauri build --target universal-apple-darwin
   ```bash
   xattr -cr /Applications/Tao.app
   ```
-- **GitHub Actions 自动发布**：推送与 `apps/desktop/src-tauri/tauri.conf.json` 版本号一致的 `v*` tag（如 `v0.4.0`）将触发 [.github/workflows/release.yml](.github/workflows/release.yml) 构建 DMG 并生成 Draft Release；配置 Apple Developer 签名与公证 Secrets 后即可自动完成签名、公证与装订，详见 [docs/build-and-release.md](docs/build-and-release.md)。
+
+### 4. GitHub 自动发布
+
+推送到 `master` 后，[发布工作流](.github/workflows/release.yml) 会先运行测试。检查通过后，从同一提交生成两个附件并公开发布到 [Releases](https://github.com/tao-launcher/tao-launcher/releases)。
+
+- `Tao_<版本>_universal.dmg` 支持 Apple Silicon 和 Intel，使用临时签名，未经 Apple 公证。
+- `Tao_<版本>_source.zip` 包含该提交跟踪的源码、文档和构建配置。
+
+同一版本再次推送新提交时，发布标签会附加短提交号，已有版本保留。版本标签推送和重复运行的行为见[构建与发布手册](docs/build-and-release.md#8-github-actions)。
 
 ---
 
@@ -190,7 +198,7 @@ tao-launcher/
 ├── plugins/
 │   └── examples/json-format/     # 内置多文件示例插件（JSON 格式化）
 ├── docs/                         # 架构、插件系统、构建发布与实现状态文档
-├── .github/workflows/            # CI 检查与 tag 触发 DMG 发布工作流
+├── .github/workflows/            # CI 检查与 DMG、源码 ZIP 自动发布
 ├── Cargo.toml
 ├── pnpm-workspace.yaml
 └── rust-toolchain.toml

@@ -322,7 +322,7 @@ pnpm tauri build --target universal-apple-darwin
 产物位置（以 CLI 输出为准）：
 
 ```
-apps/desktop/src-tauri/target/universal-apple-darwin/release/bundle/
+target/universal-apple-darwin/release/bundle/
 ├── dmg/Tao_0.1.0_universal.dmg
 └── macos/Tao.app
 ```
@@ -457,96 +457,28 @@ Tauri 会生成更新包与 `.sig`（文件名以实际输出为准）。`latest
 
 ---
 
-## 8. CI/CD（GitHub Actions 草案）
+## 8. GitHub Actions
 
-### 8.1 CI（每次 PR）
+### 8.1 检查
 
-```yaml
-name: ci
-on:
-  pull_request:
-  push:
-    branches: [master]
+[CI 工作流](../.github/workflows/ci.yml) 在拉取请求中运行，也由[发布工作流](../.github/workflows/release.yml) 调用。它检查 Rust 格式、Clippy、工作区测试、插件 SDK 与示例的一致性、前端测试和生产构建。拉取请求只执行检查。
 
-jobs:
-  test:
-    runs-on: macos-15
-    steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-        with: { version: 9 }
-      - uses: actions/setup-node@v4
-        with: { node-version: 22, cache: pnpm }
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
-      - run: pnpm install --frozen-lockfile
-      - run: cargo fmt --all -- --check
-      - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test --workspace
-      - run: pnpm -r lint
-      - run: pnpm -r test
-      - run: pnpm --filter @tao/desktop build
-```
+### 8.2 自动发布
 
-### 8.2 Release（tag `v*`）
+推送到 `master` 或推送与 `apps/desktop/src-tauri/tauri.conf.json` 版本匹配的 `v*` 标签时，检查通过后会在 macOS 上构建并自动公开发布。以 `0.4.3` 为例，工作流上传两个文件。
 
-建议用 `tauri-apps/tauri-action`：
+| 附件 | 内容和校验 |
+|---|---|
+| `Tao_0.4.3_universal.dmg` | 通用 macOS 应用。用 `lipo` 核对 arm64 和 x86_64 架构，用 `hdiutil verify` 验证镜像。 |
+| `Tao_0.4.3_source.zip` | 用 `git archive` 从本次构建的提交导出所有跟踪文件，用 `unzip -tq` 校验。 |
 
-```yaml
-name: release
-on:
-  push:
-    tags: ["v*"]
+[GitHub 还会自动提供 ZIP 和 tar.gz 两个源码下载链接](https://docs.github.com/en/repositories/releasing-projects-on-github/about-releases)。它们独立于上表的两个附件。
 
-jobs:
-  release:
-    runs-on: macos-15
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-        with: { version: 9 }
-      - uses: actions/setup-node@v4
-        with: { node-version: 22, cache: pnpm }
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-apple-darwin,x86_64-apple-darwin
-      - uses: Swatinem/rust-cache@v2
-      - run: pnpm install --frozen-lockfile
-      - uses: tauri-apps/tauri-action@v0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        with:
-          projectPath: apps/desktop
-          tagName: ${{ github.ref_name }}
-          releaseName: "Tao ${{ github.ref_name }}"
-          releaseBody: "见 CHANGELOG.md"
-          releaseDraft: true
-          prerelease: false
-          args: --target universal-apple-darwin
-          includeUpdaterJson: true
-```
+- 本版本第一次发布使用 `v0.4.3`。同版本的新提交使用 `v0.4.3-build.<12 位提交号>`，保留原标签和已发布附件。
+- 手动推送的版本标签必须与应用版本一致。重复运行时会核对已有 Release 的公开状态和附件，避免重复上传。
+- 安装包使用 ad hoc 临时签名，尚未接入 Developer ID 和 Apple 公证。发布所需的 GitHub 令牌由 Actions 提供。
 
-> 实际实现见 [`.github/workflows/release.yml`](../.github/workflows/release.yml)（universal DMG、draft release、当前未启用签名/公证）。
-
-说明：
-
-- Universal 构建在单个 macOS runner 上交叉编译到两个 target；如遇依赖问题，改为两个 runner 分别构建并在发布页合并。
-- `tauri-action` 的输入/环境变量以当前版本为准；M5 时更新。
-- 证书/公证/更新私钥全部通过 secrets；不要在日志打印。
-- `releaseDraft: true` 先人工验收，再发布。
-- 更新源：可以把 `latest.json` 与产物上传到 R2/S3；GitHub Release 也可作为简单起点。
-
-Secrets 清单：
+### 8.3 后续接入 Developer ID、公证和自动更新时可用的 Secrets
 
 | Secret | 说明 |
 |---|---|
@@ -559,7 +491,7 @@ Secrets 清单：
 
 ---
 
-## 9. 发布流程（逐项）
+## 9. 后续正式签名与自动更新的发布清单
 
 1. **版本**：更新 `tauri.conf.json`、`apps/desktop/package.json`、工作区 crate 版本；写 `CHANGELOG.md`。
 2. **冻结**：合并 release 分支；CI 绿。
