@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>JSON 格式化</title>
+    <link rel="stylesheet" href="./theme.css" />
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <main class="workspace">
+      <header class="toolbar">
+        <div class="btn-group">
+          <button id="btn-format" class="tao-btn tao-btn-primary" type="button">
+            格式化
+          </button>
+          <button id="btn-minify" class="tao-btn" type="button">压缩</button>
+          <button id="btn-paste" class="tao-btn" type="button">
+            粘贴剪贴板
+          </button>
+          <button id="btn-copy" class="tao-btn" type="button">复制结果</button>
+          <button id="btn-clear" class="tao-btn" type="button">清空</button>
+        </div>
+        <span id="status" class="status">就绪</span>
+      </header>
+
+      <section class="panes">
+        <div class="pane">
+          <div class="pane-label">
+            <span>输入 JSON</span>
+            <span id="input-meta" class="pane-meta">0 B</span>
+          </div>
+          <textarea
+            id="input"
+            class="tao-textarea editor"
+            spellcheck="false"
+            placeholder="在此粘贴或输入 JSON…"
+          >{"name":"Tao","meaning":"道生一，一生万物","sdk":"@tao/plugin-sdk","features":["taoplugin://","storage","clipboard","http.fetch"]}</textarea>
+        </div>
+
+        <div class="pane">
+          <div class="pane-label">
+            <span>输出结果</span>
+            <span id="output-meta" class="pane-meta">2 空格缩进</span>
+          </div>
+          <pre id="output" class="tao-code viewer"></pre>
+        </div>
+      </section>
+    </main>
+
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>

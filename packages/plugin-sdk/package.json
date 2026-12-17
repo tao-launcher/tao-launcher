@@ -1,0 +1,30 @@
+{
+  "name": "@tao/plugin-sdk",
+  "version": "0.4.2",
+  "description": "Official zero-dependency SDK and Apple Frosted Glass theme for Tao native plugins",
+  "license": "Apache-2.0",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./theme.css": "./theme.css"
+  },
+  "files": [
+    "dist",
+    "src",
+    "theme.css"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "check:example": "cmp dist/index.js ../../plugins/examples/json-format/sdk.js && cmp theme.css ../../plugins/examples/json-format/theme.css",
+    "sync:example": "pnpm build && cp dist/index.js ../../plugins/examples/json-format/sdk.js && cp theme.css ../../plugins/examples/json-format/theme.css",
+    "lint": "tsc -p tsconfig.json --noEmit"
+  },
+  "devDependencies": {
+    "typescript": "~6.0.3"
+  }
+}

@@ -1,0 +1,12 @@
+[package]
+name = "tao-search"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+pinyin.workspace = true
+plist.workspace = true
+tao-core.workspace = true
+wait-timeout.workspace = true

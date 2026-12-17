@@ -1,0 +1,46 @@
+# Dependencies and build output
+node_modules/
+.pnpm-store/
+dist/
+target/
+coverage/
+*.tsbuildinfo
+*.log
+
+# Machine-specific configuration
+/.cargo/config.toml
+.vscode/
+.idea/
+.DS_Store
+.claude/
+*.local
+.env
+.env.*
+!.env.example
+
+# Local design drafts, development notes and superseded desktop files
+/design/
+/docs/m0-spike.md
+/docs/implementation-plan.md
+/apps/desktop/README.md
+/apps/desktop/src-tauri/icons/64x64.png
+
+# macOS bundles and signing material
+*.dmg
+*.dmg.sha256
+*.app/
+*.pkg
+*.p12
+*.p8
+*.mobileprovision
+*.key
+
+# Local SQLite data and journal files
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite-journal
+*.sqlite3-wal
+*.sqlite3-shm
+*.sqlite3-journal

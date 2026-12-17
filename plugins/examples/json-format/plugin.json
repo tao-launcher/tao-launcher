@@ -1,0 +1,23 @@
+{
+  "manifestVersion": 1,
+  "apiVersion": 1,
+  "id": "com.tao.json-format",
+  "name": "JSON 格式化",
+  "version": "1.1.0",
+  "description": "格式化、压缩与校验 JSON，支持一键粘贴剪贴板与本地草稿保存。",
+  "author": "Tao",
+  "entry": "index.html",
+  "icon": "icon.svg",
+  "keywords": ["json", "format", "格式化", "美化", "压缩", "校验"],
+  "matches": [
+    { "type": "json", "label": "格式化 / 校验 JSON" }
+  ],
+  "permissions": ["storage", "clipboard.read", "clipboard.write"],
+  "permissionReasons": {
+    "clipboard.read": "一键读取剪贴板中的 JSON 文本",
+    "clipboard.write": "一键复制格式化或压缩后的结果"
+  },
+  "ui": {
+    "height": 520
+  }
+}

@@ -1,0 +1,177 @@
+/*
+ * @tao/plugin-sdk/theme.css
+ * Shared Apple Neutral Frosted Glass tokens & base controls for Tao plugins.
+ * Background stays transparent so macOS NSVisualEffectView vibrancy shines through.
+ */
+:root {
+  --tao-text-primary: rgba(255, 255, 255, 0.94);
+  --tao-text-secondary: rgba(255, 255, 255, 0.68);
+  --tao-text-muted: rgba(255, 255, 255, 0.44);
+  --tao-placeholder: rgba(255, 255, 255, 0.34);
+
+  --tao-surface: rgba(255, 255, 255, 0.055);
+  --tao-surface-elevated: rgba(255, 255, 255, 0.085);
+  --tao-border: rgba(255, 255, 255, 0.10);
+  --tao-divider: rgba(255, 255, 255, 0.08);
+  --tao-focus-ring: rgba(255, 255, 255, 0.32);
+
+  --tao-btn-bg: rgba(255, 255, 255, 0.07);
+  --tao-btn-hover: rgba(255, 255, 255, 0.125);
+  --tao-btn-active: rgba(255, 255, 255, 0.16);
+  --tao-btn-primary-bg: rgba(255, 255, 255, 0.16);
+  --tao-btn-primary-hover: rgba(255, 255, 255, 0.23);
+
+  --tao-danger-bg: rgba(255, 90, 82, 0.14);
+  --tao-danger-border: rgba(255, 90, 82, 0.26);
+  --tao-danger-text: #ffb8b2;
+  --tao-scrollbar: rgba(255, 255, 255, 0.16);
+
+  --tao-font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text",
+    "PingFang SC", "Hiragino Sans GB", sans-serif;
+  --tao-font-mono: "SF Mono", Menlo, Monaco, Consolas, monospace;
+
+  color-scheme: light dark;
+  font-family: var(--tao-font-sans);
+  color: var(--tao-text-primary);
+  background: transparent;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) {
+    --tao-text-primary: rgba(18, 19, 22, 0.92);
+    --tao-text-secondary: rgba(18, 19, 22, 0.65);
+    --tao-text-muted: rgba(18, 19, 22, 0.44);
+    --tao-placeholder: rgba(18, 19, 22, 0.34);
+
+    --tao-surface: rgba(0, 0, 0, 0.04);
+    --tao-surface-elevated: rgba(255, 255, 255, 0.62);
+    --tao-border: rgba(0, 0, 0, 0.09);
+    --tao-divider: rgba(0, 0, 0, 0.075);
+    --tao-focus-ring: rgba(0, 0, 0, 0.26);
+
+    --tao-btn-bg: rgba(0, 0, 0, 0.05);
+    --tao-btn-hover: rgba(0, 0, 0, 0.09);
+    --tao-btn-active: rgba(0, 0, 0, 0.13);
+    --tao-btn-primary-bg: rgba(0, 0, 0, 0.10);
+    --tao-btn-primary-hover: rgba(0, 0, 0, 0.15);
+
+    --tao-danger-bg: rgba(210, 56, 48, 0.09);
+    --tao-danger-border: rgba(210, 56, 48, 0.20);
+    --tao-danger-text: #a1271e;
+    --tao-scrollbar: rgba(0, 0, 0, 0.18);
+  }
+}
+
+:root[data-theme="light"] {
+  --tao-text-primary: rgba(18, 19, 22, 0.92);
+  --tao-text-secondary: rgba(18, 19, 22, 0.65);
+  --tao-text-muted: rgba(18, 19, 22, 0.44);
+  --tao-placeholder: rgba(18, 19, 22, 0.34);
+
+  --tao-surface: rgba(0, 0, 0, 0.04);
+  --tao-surface-elevated: rgba(255, 255, 255, 0.62);
+  --tao-border: rgba(0, 0, 0, 0.09);
+  --tao-divider: rgba(0, 0, 0, 0.075);
+  --tao-focus-ring: rgba(0, 0, 0, 0.26);
+
+  --tao-btn-bg: rgba(0, 0, 0, 0.05);
+  --tao-btn-hover: rgba(0, 0, 0, 0.09);
+  --tao-btn-active: rgba(0, 0, 0, 0.13);
+  --tao-btn-primary-bg: rgba(0, 0, 0, 0.10);
+  --tao-btn-primary-hover: rgba(0, 0, 0, 0.15);
+
+  --tao-danger-bg: rgba(210, 56, 48, 0.09);
+  --tao-danger-border: rgba(210, 56, 48, 0.20);
+  --tao-danger-text: #a1271e;
+  --tao-scrollbar: rgba(0, 0, 0, 0.18);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  background: transparent;
+  color: var(--tao-text-primary);
+}
+
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--tao-scrollbar);
+  border-radius: 999px;
+}
+
+.tao-input,
+.tao-textarea,
+.tao-code {
+  width: 100%;
+  margin: 0;
+  padding: 10px 12px;
+  border: 0.5px solid var(--tao-border);
+  border-radius: 10px;
+  background: var(--tao-surface);
+  color: var(--tao-text-primary);
+  font-family: var(--tao-font-mono);
+  font-size: 12px;
+  line-height: 1.6;
+  outline: none;
+  transition: border-color 120ms ease;
+}
+
+.tao-input::placeholder,
+.tao-textarea::placeholder {
+  color: var(--tao-placeholder);
+}
+
+.tao-input:focus,
+.tao-textarea:focus {
+  border-color: var(--tao-focus-ring);
+}
+
+.tao-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 5px 12px;
+  border: 0.5px solid var(--tao-border);
+  border-radius: 7px;
+  background: var(--tao-btn-bg);
+  color: var(--tao-text-primary);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.35;
+  cursor: default;
+  user-select: none;
+  transition: background 100ms ease, transform 80ms ease;
+}
+
+.tao-btn:hover {
+  background: var(--tao-btn-hover);
+}
+
+.tao-btn:active {
+  background: var(--tao-btn-active);
+  transform: scale(0.98);
+}
+
+.tao-btn-primary {
+  background: var(--tao-btn-primary-bg);
+}
+
+.tao-btn-primary:hover {
+  background: var(--tao-btn-primary-hover);
+}

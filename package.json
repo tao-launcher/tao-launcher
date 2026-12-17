@@ -1,0 +1,12 @@
+{
+  "name": "tao",
+  "private": true,
+  "license": "Apache-2.0",
+  "packageManager": "pnpm@9.15.1",
+  "scripts": {
+    "dev": "pnpm --filter @tao/desktop tauri dev",
+    "build": "pnpm --filter @tao/plugin-sdk build && pnpm --filter @tao/desktop tauri build",
+    "lint": "pnpm -r --if-present lint",
+    "test": "pnpm -r --if-present test"
+  }
+}

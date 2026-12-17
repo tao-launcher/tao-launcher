@@ -1,0 +1,37 @@
+[package]
+name = "tao-desktop"
+version.workspace = true
+description = "Tao — a macOS launcher"
+authors = ["Tao"]
+edition.workspace = true
+license.workspace = true
+
+[lib]
+# The `_lib` suffix keeps the lib name unique from the `tao` binary.
+name = "tao_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build.workspace = true
+
+[dependencies]
+crc32fast.workspace = true
+flate2.workspace = true
+hex.workspace = true
+regex.workspace = true
+reqwest.workspace = true
+rusqlite.workspace = true
+semver.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tao-core.workspace = true
+tao-platform.workspace = true
+tao-plugin-host.workspace = true
+tao-search.workspace = true
+tauri.workspace = true
+tauri-nspanel.workspace = true
+tauri-plugin-global-shortcut.workspace = true
+tauri-plugin-single-instance.workspace = true
+tokio = { version = "1", features = ["sync"] }
+url.workspace = true
