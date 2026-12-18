@@ -733,4 +733,128 @@ mod tests {
         assert_eq!(inferred[0].id, "plugin:com.tao.json-format");
         assert_eq!(inferred[0].match_type.as_deref(), Some("json"));
     }
+
+    #[test]
+    fn loads_workspace_stock_monitor_plugin_and_infers_tickers() {
+        let examples_root =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../plugins/examples");
+        let registry = PluginRegistry::load(&examples_root);
+        let plugin = registry
+            .get("com.tao.stock-monitor")
+            .expect("stock-monitor example plugin must load");
+
+        assert_eq!(plugin.requested_height, 620);
+        assert_eq!(
+            plugin.icon_url.as_deref(),
+            Some("taoplugin://localhost/com.tao.stock-monitor/icon.svg")
+        );
+        for asset in [
+            "index.html",
+            "app.js",
+            "api.mjs",
+            "sdk.js",
+            "style.css",
+            "theme.css",
+            "icon.svg",
+        ] {
+            assert!(
+                registry
+                    .resolve_asset("com.tao.stock-monitor", asset)
+                    .is_ok(),
+                "asset {asset} must resolve"
+            );
+        }
+
+        assert!(
+            registry
+                .check_permission("com.tao.stock-monitor", "storage")
+                .is_ok()
+        );
+        assert!(
+            registry
+                .check_permission("com.tao.stock-monitor", "clipboard.write")
+                .is_ok()
+        );
+        assert!(
+            registry
+                .check_permission("com.tao.stock-monitor", "network")
+                .is_ok()
+        );
+        assert!(
+            registry
+                .validate_network_request(
+                    "com.tao.stock-monitor",
+                    "https://searchapi.eastmoney.com/api/suggest/get?input=600519"
+                )
+                .is_ok()
+        );
+        assert!(
+            registry
+                .validate_network_request(
+                    "com.tao.stock-monitor",
+                    "https://push2.eastmoney.com/api/qt/ulist.np/get?secids=1.600519"
+                )
+                .is_ok()
+        );
+        assert!(
+            registry
+                .validate_network_request(
+                    "com.tao.stock-monitor",
+                    "https://qt.gtimg.cn/q=sh600519,hk00700,usNVDA"
+                )
+                .is_ok()
+        );
+        assert!(
+            registry
+                .validate_network_request(
+                    "com.tao.stock-monitor",
+                    "https://data-api.binance.vision/api/v3/ticker/24hr?symbol=BTCUSDT"
+                )
+                .is_ok()
+        );
+        assert!(
+            registry
+                .validate_network_request(
+                    "com.tao.stock-monitor",
+                    "https://api.coingecko.com/api/v3/search?query=bitcoin"
+                )
+                .is_ok()
+        );
+        assert!(
+            registry
+                .validate_network_request("com.tao.stock-monitor", "https://example.com/quote")
+                .is_err()
+        );
+
+        for kw in ["自选股", "加密货币", "比特币"] {
+            let keyword_hits = registry.search(kw, false, 8);
+            assert!(
+                keyword_hits
+                    .iter()
+                    .any(|item| item.id == "plugin:com.tao.stock-monitor"),
+                "keyword {kw} should match stock-monitor plugin"
+            );
+        }
+
+        for ticker in [
+            "sh600519",
+            "600519.SH",
+            "hk00700",
+            "00700.HK",
+            "$NVDA",
+            "AAPL.US",
+            "btc",
+            "ETH/USDT",
+            "sol-usdt",
+            "sui.crypto",
+        ] {
+            let inferred = registry.infer(ticker, false, &HashSet::new(), 4);
+            assert!(
+                inferred
+                    .iter()
+                    .any(|item| item.id == "plugin:com.tao.stock-monitor"),
+                "ticker {ticker} should infer stock-monitor plugin"
+            );
+        }
+    }
 }

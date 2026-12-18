@@ -5,7 +5,9 @@ use reqwest::Method;
 use reqwest::header::{HeaderName, HeaderValue};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tao_platform::{open_external_url, read_public_clipboard_text, write_clipboard};
+use tao_platform::{
+    decode_http_text, open_external_url, read_public_clipboard_text, write_clipboard,
+};
 use tao_plugin_host::{MAX_PLUGIN_HEIGHT, MIN_PLUGIN_HEIGHT, is_allowed_network_scheme_and_host};
 use tauri::{AppHandle, Manager};
 use url::Url;
@@ -315,7 +317,8 @@ async fn execute_http_fetch(
         buffer.extend_from_slice(&chunk);
     }
 
-    let body_text = String::from_utf8_lossy(&buffer).into_owned();
+    let content_type = response_headers.get("content-type").map(String::as_str);
+    let body_text = decode_http_text(&buffer, content_type);
 
     Ok(json!({
         "status": status,

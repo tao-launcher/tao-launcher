@@ -4,6 +4,7 @@
 mod app_icon;
 mod autostart;
 mod clipboard;
+mod encoding;
 mod focus;
 mod input;
 mod open;
@@ -14,6 +15,7 @@ pub use autostart::{is_autostart_enabled, set_autostart_enabled};
 pub use clipboard::{
     clipboard_change_count, read_clipboard_change, read_public_clipboard_text, write_clipboard,
 };
+pub use encoding::decode_http_text;
 pub use focus::{activate_pid, frontmost_pid};
 pub use input::{can_simulate_paste, is_accessibility_trusted, paste_into_pid};
 pub use open::{

@@ -20,8 +20,8 @@
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "check:example": "cmp dist/index.js ../../plugins/examples/json-format/sdk.js && cmp theme.css ../../plugins/examples/json-format/theme.css",
-    "sync:example": "pnpm build && cp dist/index.js ../../plugins/examples/json-format/sdk.js && cp theme.css ../../plugins/examples/json-format/theme.css",
+    "check:example": "cmp dist/index.js ../../plugins/examples/json-format/sdk.js && cmp theme.css ../../plugins/examples/json-format/theme.css && cmp dist/index.js ../../plugins/examples/stock-monitor/sdk.js && cmp theme.css ../../plugins/examples/stock-monitor/theme.css",
+    "sync:example": "pnpm build && cp dist/index.js ../../plugins/examples/json-format/sdk.js && cp theme.css ../../plugins/examples/json-format/theme.css && cp dist/index.js ../../plugins/examples/stock-monitor/sdk.js && cp theme.css ../../plugins/examples/stock-monitor/theme.css",
     "lint": "tsc -p tsconfig.json --noEmit"
   },
   "devDependencies": {

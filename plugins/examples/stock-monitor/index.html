@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>股票与加密监控</title>
+    <link rel="stylesheet" href="./theme.css" />
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <main class="workspace">
+      <!-- 1. Top Search & Filter Toolbar -->
+      <header class="top-toolbar">
+        <div class="search-box" id="search-box">
+          <svg
+            class="icon-search"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <circle cx="11" cy="11" r="7" />
+            <line x1="20" y1="20" x2="16.2" y2="16.2" />
+          </svg>
+          <input
+            id="search-input"
+            type="text"
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="搜索 A股 / 港股 / 美股 / 加密货币…"
+            aria-label="搜索股票或加密货币"
+          />
+          <kbd id="search-kbd" class="kbd">/</kbd>
+          <button
+            id="search-clear"
+            class="search-clear"
+            type="button"
+            aria-label="清空搜索"
+            hidden
+          >
+            ×
+          </button>
+        </div>
+
+        <div class="market-tabs" id="market-tabs" role="tablist" aria-label="市场筛选">
+          <button class="market-tab is-active" data-market="ALL" type="button">
+            全部 <span class="tab-count" id="cnt-ALL">0</span>
+          </button>
+          <button class="market-tab" data-market="CN" type="button">
+            A股 <span class="tab-count" id="cnt-CN">0</span>
+          </button>
+          <button class="market-tab" data-market="HK" type="button">
+            港股 <span class="tab-count" id="cnt-HK">0</span>
+          </button>
+          <button class="market-tab" data-market="US" type="button">
+            美股 <span class="tab-count" id="cnt-US">0</span>
+          </button>
+          <button class="market-tab" data-market="CRYPTO" type="button">
+            加密 <span class="tab-count" id="cnt-CRYPTO">0</span>
+          </button>
+        </div>
+
+        <div class="toolbar-actions">
+          <button
+            class="tool-btn"
+            id="btn-sort"
+            type="button"
+            title="切换列表排序（自选序 / 涨幅↓ / 跌幅↑）"
+          >
+            <span id="sort-label">自选序</span>
+          </button>
+          <button
+            class="tool-btn"
+            id="btn-color-cycle"
+            type="button"
+            title="切换涨跌配色（红涨绿跌 / 绿涨红跌 / 低调单色）"
+          >
+            <span id="color-label">红涨</span>
+          </button>
+          <button
+            class="tool-btn"
+            id="btn-layout-toggle"
+            type="button"
+            title="切换分栏盯盘 / 全宽紧凑列表 (⌘D)"
+          >
+            <span id="layout-label">分栏</span>
+          </button>
+          <button
+            class="tool-btn tool-btn-icon"
+            id="btn-refresh"
+            type="button"
+            title="立即刷新行情 (⌘R)"
+            aria-label="立即刷新行情"
+          >
+            <svg
+              id="refresh-icon"
+              width="13"
+              height="13"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+              <polyline points="21 3 21 9 15 9" />
+            </svg>
+          </button>
+        </div>
+      </header>
+
+      <!-- 2. Global Core Market Benchmarks Strip (上证 / 恒指 / 纳指 / BTC) -->
+      <section class="indices-strip" id="indices-strip" aria-label="全球核心市场基准"></section>
+
+      <!-- 3. Floating Instant Search Dropdown -->
+      <section class="search-popover" id="search-popover" hidden aria-label="标的搜索结果">
+        <div class="search-pop-head">
+          <div class="search-scope-chips" id="search-scope-chips">
+            <button class="scope-chip is-active" data-sscope="ALL" type="button">全部</button>
+            <button class="scope-chip" data-sscope="CN" type="button">A股</button>
+            <button class="scope-chip" data-sscope="HK" type="button">港股</button>
+            <button class="scope-chip" data-sscope="US" type="button">美股</button>
+            <button class="scope-chip" data-sscope="CRYPTO" type="button">加密货币</button>
+          </div>
+          <span class="search-pop-hint">
+            <kbd class="kbd">↵</kbd> 加入并查看 · <kbd class="kbd">⌘↵</kbd> 连续添加
+          </span>
+        </div>
+        <div class="search-results-list" id="search-results-list"></div>
+      </section>
+
+      <!-- 4. Main Monitoring Stage -->
+      <section class="main-stage is-empty-mode" id="main-stage">
+        <!-- Left Watchlist -->
+        <div class="watchlist-pane">
+          <div class="list-col-header">
+            <span>标的 / 代码</span>
+            <span class="table-only">状态</span>
+            <span class="text-center">走势</span>
+            <span class="text-right">最新价</span>
+            <span class="text-right table-only">涨跌额</span>
+            <span class="text-right">涨跌幅</span>
+            <span class="text-right table-only">最高 / 最低</span>
+            <span class="text-right table-only">操作</span>
+          </div>
+          <div class="watchlist-scroll" id="watchlist-scroll"></div>
+        </div>
+
+        <!-- Right Intraday / 24H & Quote Detail Pane -->
+        <aside class="detail-pane" id="detail-pane" aria-label="选中标的实时详情"></aside>
+
+        <!-- First-Run Empty Watchlist State -->
+        <div class="empty-state" id="empty-state">
+          <div class="empty-icon" aria-hidden="true">
+            <svg
+              width="22"
+              height="22"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.75"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <polyline points="22 7 13.5 15.5 8.5 10.5 2 17" />
+              <polyline points="16 7 22 7 22 13" />
+            </svg>
+          </div>
+          <h3 class="empty-title">尚未添加监控标的</h3>
+          <p class="empty-desc">
+            支持通过代码、中英文名称或拼音首字母搜索 A股、港股、美股与加密货币（如 600519、腾讯、NVDA、BTC、以太坊）；点击下方热门标的可一键加入实时监控。
+          </p>
+          <div class="quick-picks" id="quick-picks"></div>
+          <button class="tao-btn tao-btn-primary empty-preset-btn" id="btn-add-starter" type="button">
+            + 一键导入 A/港/美/加密 示例监控组合
+          </button>
+        </div>
+      </section>
+
+      <!-- 5. Bottom Status & Keyboard Hints Footer -->
+      <footer class="plugin-footer">
+        <div class="footer-keys">
+          <span><kbd class="kbd">/</kbd> 搜索</span>
+          <span><kbd class="kbd">↑↓</kbd> 选择</span>
+          <span><kbd class="kbd">⇥</kbd> 市场</span>
+          <span><kbd class="kbd">⌘D</kbd> 视图</span>
+          <span><kbd class="kbd">⌘R</kbd> 刷新</span>
+          <span><kbd class="kbd">⌫</kbd> 移除</span>
+        </div>
+        <div class="footer-live">
+          <span class="status-dot live" id="live-dot"></span>
+          <span id="live-status-text">准备就绪</span>
+        </div>
+      </footer>
+    </main>
+
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>
