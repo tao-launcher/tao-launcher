@@ -1,7 +1,7 @@
 # Tao 实现状态
 
-- 更新：2026-12-17
-- 当前版本为 0.4.3。macOS 安装包使用临时签名，尚未进行 Apple 公证。
+- 更新：2026-12-18
+- 当前版本为 0.4.4。macOS 安装包使用临时签名，尚未进行 Apple 公证。
 - 编译：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、前端 `pnpm --filter @tao/desktop build` 通过
 
 ---
@@ -99,6 +99,7 @@
 - [x] 智能插件意图推断：支持 `plugin.json` 声明 `matches`（`math` / `json` / `cidr` / `ip` / `timestamp` / `url` / `color` / `jwt` / `base64` / `english` / `chinese` / `text` / `regex`）与存量插件关键词兜底推断；App 始终最高优先级，无 App 时推荐插件自动置顶并向 `tao.ready()` 透传 `initialQuery` 与 `matchType`（设置可开关，默认开启）
 - [x] 插件 UI 壳 5 秒握手超时熔断（支持一键重新加载或返回搜索）与页内毛玻璃 Toast
 - [x] 多文件示例插件 `plugins/examples/json-format`（双栏编辑、粘贴剪贴板、复制结果、草稿持久化）
+- [x] 内置多市场实时行情插件 `plugins/examples/stock-monitor`（A股 / 港股 / 美股 / 加密货币中英文与代码检索、自选实时监控、分时/K 线走势）
 - [x] 返回按钮 / 插件 Esc → 返回搜索；面板隐藏时自动注销激活插件会话
 - [x] 远端插件商店（`> 插件商店` / `store` / 托盘入口）：拉取 `registry.json`（10 分钟缓存 + 可切换仓库源）、权限透明预览、`.tao` SHA-256 校验、防 ZIP 炸弹/路径穿越安全解压、原子安装/更新/卸载与热重载
 - [x] 仓库不可用、插件下架或新版不兼容时仍可管理已安装插件。切换仓库会清除旧列表，安装和卸载按清单 ID 核对插件目录。
