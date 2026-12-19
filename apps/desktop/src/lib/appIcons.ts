@@ -5,6 +5,26 @@ import type { SearchResult } from "../types.ts";
 // index owns the cache and returns existing PNGs inline on subsequent searches.
 const BATCH_SIZE = 4;
 
+export async function loadMissingIcons(
+  ids: string[],
+  fetchIcons: (ids: string[]) => Promise<Record<string, string>>,
+  onBatch: (icons: Record<string, string>) => void,
+  isObsolete: () => boolean = () => false,
+): Promise<void> {
+  for (let start = 0; start < ids.length; start += BATCH_SIZE) {
+    if (isObsolete()) return;
+    const batch = ids.slice(start, start + BATCH_SIZE);
+    try {
+      const icons = await fetchIcons(batch);
+      if (isObsolete()) return;
+      onBatch(icons);
+    } catch {
+      // The fallback icon remains usable if AppKit can't supply a bitmap.
+      if (isObsolete()) return;
+    }
+  }
+}
+
 export function useAppIcons(
   apps: Readonly<Ref<SearchResult[]>>,
   fetchIcons: (ids: string[]) => Promise<Record<string, string>>,
@@ -22,19 +42,16 @@ export function useAppIcons(
     const missing = rows.filter((row) => !row.icon).map((row) => row.id);
     let obsolete = false;
     onCleanup(() => { obsolete = true; });
-    for (let start = 0; start < missing.length; start += BATCH_SIZE) {
-      const ids = missing.slice(start, start + BATCH_SIZE);
-      try {
-        const icons = await fetchIcons(ids);
-        if (obsolete) return;
+    await loadMissingIcons(
+      missing,
+      fetchIcons,
+      (icons) => {
         tiles.value = tiles.value.map((row) =>
           icons[row.id] ? { ...row, icon: icons[row.id] } : row,
         );
-      } catch {
-        // The fallback icon remains usable if AppKit can't supply a bitmap.
-        if (obsolete) return;
-      }
-    }
+      },
+      () => obsolete,
+    );
   }, { immediate: true });
   return tiles;
 }

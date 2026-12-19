@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
-import { fetchAppCatalog } from "../lib/ipc";
+import { fetchAppCatalog, fetchAppIcons } from "../lib/ipc";
+import { loadMissingIcons } from "../lib/appIcons";
 import {
   addToBlacklist,
   filterCatalogApps,
@@ -94,8 +95,9 @@ watch(
 
 onMounted(async () => {
   void nextTick(updateScrollable);
+  let items: AppCatalogItem[] | null = null;
   try {
-    const items = await fetchAppCatalog();
+    items = await fetchAppCatalog();
     if (!unmounted) catalog.value = items;
   } catch (error) {
     if (!unmounted) emit("error", String(error));
@@ -104,6 +106,26 @@ onMounted(async () => {
       loading.value = false;
       void nextTick(updateScrollable);
     }
+  }
+  if (!items || unmounted) return;
+  const blocked = blockedSet.value;
+  const missing = [
+    ...items.filter((app) => !app.icon && blocked.has(app.id)),
+    ...items.filter((app) => !app.icon && !blocked.has(app.id)),
+  ].map((app) => `app:${app.id}`);
+  if (missing.length > 0) {
+    void loadMissingIcons(
+      missing,
+      fetchAppIcons,
+      (icons) => {
+        if (Object.keys(icons).length === 0) return;
+        catalog.value = catalog.value.map((app) => {
+          const icon = icons[`app:${app.id}`];
+          return icon && !app.icon ? { ...app, icon } : app;
+        });
+      },
+      () => unmounted,
+    );
   }
 });
 

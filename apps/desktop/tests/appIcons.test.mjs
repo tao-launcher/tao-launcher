@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { effectScope, nextTick, shallowRef } from "vue";
-import { useAppIcons } from "../src/lib/appIcons.ts";
+import { loadMissingIcons, useAppIcons } from "../src/lib/appIcons.ts";
 
 const apps = (count) => Array.from({ length: count }, (_, i) => ({ id: `app:${i}` }));
 
@@ -62,4 +62,20 @@ test("a failed batch leaves placeholders and does not block subsequent icons", a
   assert.equal(tiles.value.length, 5);
   assert.equal(tiles.value[0].icon, undefined);
   assert.equal(tiles.value[4].icon, "ok");
+});
+
+test("loadMissingIcons skips requests once obsolete", async () => {
+  let called = 0;
+  await loadMissingIcons(
+    ["app:0"],
+    async () => {
+      called++;
+      return { "app:0": "icon" };
+    },
+    () => {
+      throw new Error("should not emit batch");
+    },
+    () => true,
+  );
+  assert.equal(called, 0);
 });
