@@ -311,9 +311,9 @@ pub fn extract_tao_archive(archive: &[u8], dest_dir: &Path) -> Result<usize, Str
             continue;
         }
 
-        // Reject Unix symlinks and non-regular special file modes.
+        // Reject Unix/Darwin symlinks and non-regular special file modes.
         let host_os = version_made_by >> 8;
-        if host_os == 3 {
+        if matches!(host_os, 3 | 19) {
             let file_type = (external_attrs >> 16) & 0o170000;
             if file_type == 0o120000 {
                 return Err(format!("插件包包含禁止的符号链接：{raw_name}"));
@@ -329,7 +329,7 @@ pub fn extract_tao_archive(archive: &[u8], dest_dir: &Path) -> Result<usize, Str
             continue;
         }
 
-        if !seen_paths.insert(rel_path.clone()) {
+        if !seen_paths.insert(rel_path.to_lowercase()) {
             return Err(format!("插件包包含重复文件路径：{rel_path}"));
         }
         if allowed_asset_mime(Path::new(&rel_path)).is_none() {
@@ -470,6 +470,10 @@ mod tests {
     }
 
     fn build_test_zip(entries: &[(&str, &[u8], bool, u32)]) -> Vec<u8> {
+        build_test_zip_for_host(entries, 3)
+    }
+
+    fn build_test_zip_for_host(entries: &[(&str, &[u8], bool, u32)], host_os: u16) -> Vec<u8> {
         let mut local = Vec::new();
         let mut central = Vec::new();
 
@@ -500,7 +504,7 @@ mod tests {
             local.extend_from_slice(&payload);
 
             central.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
-            central.extend_from_slice(&((3u16 << 8) | 20).to_le_bytes());
+            central.extend_from_slice(&((host_os << 8) | 20).to_le_bytes());
             central.extend_from_slice(&20u16.to_le_bytes());
             central.extend_from_slice(&0x0800u16.to_le_bytes());
             central.extend_from_slice(&method.to_le_bytes());
@@ -538,13 +542,9 @@ mod tests {
 
     #[test]
     fn matching_folder_name_never_overrides_manifest_ownership() {
-        let root = std::env::temp_dir().join(format!(
-            "tao-ownership-{}-{}",
-            std::process::id(),
-            now_secs()
-        ));
-        let occupied = root.join("com.tao.calc");
-        let renamed = root.join("my-calculator");
+        let root = tempfile::tempdir().unwrap();
+        let occupied = root.path().join("com.tao.calc");
+        let renamed = root.path().join("my-calculator");
         std::fs::create_dir_all(&occupied).unwrap();
         std::fs::create_dir_all(&renamed).unwrap();
         let other =
@@ -555,14 +555,16 @@ mod tests {
             std::fs::write(dir.join("index.html"), "original").unwrap();
         }
         assert_eq!(
-            find_user_plugin_dirs(&root, "com.tao.calc").unwrap(),
+            find_user_plugin_dirs(root.path(), "com.tao.calc").unwrap(),
             std::slice::from_ref(&renamed)
         );
         let archive = build_test_zip(&[
             ("plugin.json", calc.as_bytes(), true, 0o100644),
             ("index.html", b"updated", true, 0o100644),
         ]);
-        assert!(install_archive_atomically(&archive, &calc_release(&archive), &root).is_err());
+        assert!(
+            install_archive_atomically(&archive, &calc_release(&archive), root.path()).is_err()
+        );
         assert_eq!(
             std::fs::read_to_string(occupied.join("plugin.json")).unwrap(),
             other
@@ -571,7 +573,6 @@ mod tests {
             std::fs::read_to_string(renamed.join("index.html")).unwrap(),
             "original"
         );
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -589,31 +590,24 @@ mod tests {
         assert!(verify_sha256(&archive, &expected_sha).is_ok());
         assert!(verify_sha256(&archive, &"0".repeat(64)).is_err());
 
-        let user_root = std::env::temp_dir().join(format!(
-            "tao-store-install-{}-{}",
-            std::process::id(),
-            now_secs()
-        ));
+        let user_root = tempfile::tempdir().unwrap();
         let release = calc_release(&archive);
-        install_archive_atomically(&archive, &release, &user_root).unwrap();
+        install_archive_atomically(&archive, &release, user_root.path()).unwrap();
         // Rapid second install within the same second should cleanly replace without stamp collision.
-        install_archive_atomically(&archive, &release, &user_root).unwrap();
+        install_archive_atomically(&archive, &release, user_root.path()).unwrap();
 
-        let reg = PluginRegistry::load(&user_root);
+        let reg = PluginRegistry::load(user_root.path());
         let plugin = reg
             .get("com.tao.calc")
             .expect("installed plugin should load");
         assert_eq!(plugin.manifest.name, "计算稿纸");
         assert_eq!(plugin.manifest.version, "1.0.0");
-
-        let _ = std::fs::remove_dir_all(user_root);
     }
 
     #[test]
     fn inconsistent_packages_never_replace_the_installed_plugin() {
-        let root =
-            std::env::temp_dir().join(format!("tao-preview-{}-{}", std::process::id(), now_secs()));
-        let target = root.join("com.tao.calc");
+        let root = tempfile::tempdir().unwrap();
+        let target = root.path().join("com.tao.calc");
         std::fs::create_dir_all(&target).unwrap();
         let manifest = serde_json::json!({
             "id": "com.tao.calc", "name": "Calc", "version": "1.0.0", "entry": "index.html",
@@ -652,46 +646,53 @@ mod tests {
             // Even with a matching archive hash the preview has to agree.
             let (bytes, release) = package(&changed);
             assert!(
-                install_archive_atomically(&bytes, &release, &root).is_err(),
+                install_archive_atomically(&bytes, &release, root.path()).is_err(),
                 "{field}"
             );
             assert_eq!(
                 std::fs::read_to_string(target.join("index.html")).unwrap(),
                 "original"
             );
-            assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1);
+            assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
         }
         let (bytes, release) = package(&manifest);
         let mut wrong_hash = release.clone();
         wrong_hash.sha256 = Some("0".repeat(64));
-        assert!(install_archive_atomically(&bytes, &wrong_hash, &root).is_err());
+        assert!(install_archive_atomically(&bytes, &wrong_hash, root.path()).is_err());
         // Permission ordering alone does not change the capabilities.
-        install_archive_atomically(&bytes, &release, &root).unwrap();
+        install_archive_atomically(&bytes, &release, root.path()).unwrap();
         assert_eq!(
             std::fs::read_to_string(target.join("index.html")).unwrap(),
             "replacement"
         );
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn rejects_traversal_disallowed_extensions_and_symlinks() {
-        let dest = std::env::temp_dir().join(format!(
-            "tao-store-bad-{}-{}",
-            std::process::id(),
-            now_secs()
-        ));
-        std::fs::create_dir_all(&dest).unwrap();
+        let dest = tempfile::tempdir().unwrap();
 
         let traversal = build_test_zip(&[("../escape.html", b"bad", false, 0o100644)]);
-        assert!(extract_tao_archive(&traversal, &dest).is_err());
+        assert!(extract_tao_archive(&traversal, dest.path()).is_err());
 
         let bad_ext = build_test_zip(&[("run.sh", b"echo hi", false, 0o100644)]);
-        assert!(extract_tao_archive(&bad_ext, &dest).is_err());
+        assert!(extract_tao_archive(&bad_ext, dest.path()).is_err());
 
         let symlink = build_test_zip(&[("index.html", b"/etc/passwd", false, 0o120777)]);
-        assert!(extract_tao_archive(&symlink, &dest).is_err());
+        assert!(extract_tao_archive(&symlink, dest.path()).is_err());
+    }
 
-        let _ = std::fs::remove_dir_all(dest);
+    #[test]
+    fn rejects_case_insensitive_duplicates_and_darwin_symlinks() {
+        let dest = tempfile::tempdir().unwrap();
+
+        let duplicate = build_test_zip(&[
+            ("index.html", b"lower", false, 0o100644),
+            ("INDEX.HTML", b"upper", false, 0o100644),
+        ]);
+        assert!(extract_tao_archive(&duplicate, dest.path()).is_err());
+
+        let darwin_symlink =
+            build_test_zip_for_host(&[("index.html", b"/etc/passwd", false, 0o120777)], 19);
+        assert!(extract_tao_archive(&darwin_symlink, dest.path()).is_err());
     }
 }

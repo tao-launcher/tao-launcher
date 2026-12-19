@@ -2,12 +2,22 @@ import { computed, onScopeDispose, ref, shallowRef, watch } from "vue";
 import {
   hasCommandPrefix,
   KIND_LABELS,
+  stripCommandPrefix,
   type Scope,
   type SearchResult,
 } from "../types.ts";
 
 const MAX_ROW_ITEMS = 30;
 const DEBOUNCE_MS = 30;
+
+export function pluginLaunchInput(item: SearchResult, query: string) {
+  const matchType = item.matchType ?? null;
+  return {
+    pluginId: item.id.replace(/^plugin:/, ""),
+    initialQuery: matchType ? stripCommandPrefix(query).trim() : "",
+    matchType,
+  };
+}
 
 export function groupResults(results: SearchResult[], selectedId?: string) {
   const apps: SearchResult[] = [];
@@ -213,6 +223,16 @@ export function useLauncherSearch(sources: SearchSources) {
     void runSearch(next === previous && input !== "");
   });
 
+  function showClipboard() {
+    // Changing either ref already schedules one search through the watcher.
+    if (scope.value === "clipboard" && !query.value) {
+      void runSearch();
+    } else {
+      scope.value = "clipboard";
+      query.value = "";
+    }
+  }
+
   function onCompositionStart() {
     composing.value = true;
     cancelSearch();
@@ -227,6 +247,6 @@ export function useLauncherSearch(sources: SearchSources) {
   return {
     query, scope, displayScope, composing, loading, filesPending, errorMessage,
     appItems, sections, orderedItems, selected, select, runSearch, cancelSearch,
-    refreshSearch, onClipboardCleared, requestEnter, onCompositionStart, onCompositionEnd,
+    refreshSearch, showClipboard, onClipboardCleared, requestEnter, onCompositionStart, onCompositionEnd,
   };
 }

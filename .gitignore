@@ -6,17 +6,32 @@ target/
 coverage/
 *.tsbuildinfo
 *.log
+pnpm-debug.log*
+
+# Local test coverage and macOS profiling
+*.profraw
+*.profdata
+*.dSYM/
+*.trace/
 
 # Machine-specific configuration
+/.cargo/config
 /.cargo/config.toml
+/.cargo/credentials
+/.cargo/credentials.toml
 .vscode/
 .idea/
 .DS_Store
+._*
 .claude/
 *.local
 .env
 .env.*
 !.env.example
+.envrc
+*.swp
+*.swo
+*~
 
 # Local design drafts, development notes and superseded desktop files
 /design/
@@ -25,19 +40,35 @@ coverage/
 /apps/desktop/README.md
 /apps/desktop/src-tauri/icons/64x64.png
 
-# macOS bundles and signing material
+# Release archives and packaged plugins
+Tao_*_source.zip
+tao-plugin-sdk-*.tgz
+*.tao
+!*.tao/
+*.tao.sha256
 *.dmg
 *.dmg.sha256
 *.app/
+*.app.tar.gz
+*.app.tar.gz.sig
 *.pkg
+
+# Signing material
 *.p12
+*.pfx
 *.p8
 *.mobileprovision
 *.key
+*.pem
+*.cer
+*.crt
+*.csr
 
-# Local SQLite data and journal files
+# Local SQLite data, backups and journal files
 *.sqlite
 *.sqlite3
+*.sqlite.bak
+*.sqlite3.bak
 *.sqlite-wal
 *.sqlite-shm
 *.sqlite-journal

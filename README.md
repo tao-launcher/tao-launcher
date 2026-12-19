@@ -131,13 +131,13 @@ pnpm --filter @tao/desktop tauri build --target universal-apple-darwin
 - `Tao_<版本>_universal.dmg` 支持 Apple Silicon 和 Intel，使用临时签名，未经 Apple 公证。
 - `Tao_<版本>_source.zip` 包含该提交跟踪的源码、文档和构建配置。
 
-同一版本再次推送新提交时，发布标签会附加短提交号，已有版本保留。版本标签推送和重复运行的行为见[构建与发布手册](docs/build-and-release.md#8-github-actions)。
+同一版本再次推送新提交时，发布标签会附加短提交号，已有版本保留。版本标签推送和重复运行的行为见[构建与发布手册](docs/build-and-release.md#6-github-actions)。
 
 ---
 
 ## 插件开发简述
 
-每个原生插件是一个包含 `plugin.json` 与 HTML 入口的独立目录（参考内置示例 [plugins/examples/json-format](plugins/examples/json-format) 与远端插件仓库 [`DongXiaojian/tao-plugins`](https://github.com/DongXiaojian/tao-plugins)）：
+每个原生插件是一个包含 `plugin.json` 与 HTML 入口的独立目录（参考内置示例 [plugins/examples/json-format](plugins/examples/json-format)、[plugins/examples/stock-monitor](plugins/examples/stock-monitor) 与远端插件仓库 [`DongXiaojian/tao-plugins`](https://github.com/DongXiaojian/tao-plugins)）：
 
 ```json
 {
@@ -196,8 +196,10 @@ tao-launcher/
 ├── packages/
 │   └── plugin-sdk/               # @tao/plugin-sdk 官方零依赖 SDK 与毛玻璃主题样式
 ├── plugins/
-│   └── examples/json-format/     # 内置多文件示例插件（JSON 格式化）
-├── docs/                         # 架构、插件系统、构建发布与实现状态文档
+│   └── examples/
+│       ├── json-format/          # 内置多文件示例插件（JSON 格式化）
+│       └── stock-monitor/        # 内置示例插件（股票与加密行情监控）
+├── docs/                         # 实现状态、插件系统规范与构建发布文档
 ├── .github/workflows/            # CI 检查与 DMG、源码 ZIP 自动发布
 ├── Cargo.toml
 ├── pnpm-workspace.yaml
@@ -213,10 +215,8 @@ tao-launcher/
 | 文档 | 内容 |
 |---|---|
 | [docs/implementation-status.md](docs/implementation-status.md) | 当前已实现能力、状态追踪与手动验收清单 |
-| [docs/architecture.md](docs/architecture.md) | 系统架构、模块边界、IPC、搜索、存储与 macOS 集成 |
 | [docs/plugin-system.md](docs/plugin-system.md) | 插件清单、协议沙箱、权限模型与 SDK 通信协议 |
 | [docs/build-and-release.md](docs/build-and-release.md) | 环境配置、签名、公证、DMG 打包与发布流程 |
-| [docs/testing-and-qa.md](docs/testing-and-qa.md) | 测试策略与手工 QA 矩阵 |
 
 ---
 

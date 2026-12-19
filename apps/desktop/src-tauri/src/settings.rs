@@ -1,19 +1,19 @@
-use std::str::FromStr;
 use std::sync::atomic::{AtomicU8, Ordering};
 
 use serde::{Deserialize, Serialize};
 use tao_platform::{
     apply_macos_app_icon, is_accessibility_trusted, is_autostart_enabled, is_system_dark_mode,
-    open_accessibility_settings, set_autostart_enabled,
+    open_accessibility_settings, with_autostart_change,
 };
 use tauri::{AppHandle, Emitter, Manager};
-use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut};
 
 use crate::db::{ClipLimits, MAX_CLIPBOARD_ITEMS, SETTING_APP_JSON, StorageDb};
 use crate::plugin_store::{
     DEFAULT_PLUGIN_REGISTRY_URL, normalize_registry_url, resolve_registry_url,
 };
+use crate::shortcuts::{change_shortcuts, parse_hotkey};
 use crate::state::AppState;
+use crate::tasks::blocking;
 
 pub const DEFAULT_LAUNCHER_HOTKEY: &str = "Alt+Space";
 pub const DEFAULT_CLIPBOARD_HOTKEY: &str = "Alt+Shift+KeyV";
@@ -124,14 +124,6 @@ impl AppSettings {
     }
 }
 
-#[derive(Debug, Clone, Default)]
-pub struct ActiveShortcuts {
-    pub launcher: Option<Shortcut>,
-    pub clipboard: Option<Shortcut>,
-    pub launcher_error: Option<String>,
-    pub clipboard_error: Option<String>,
-}
-
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SettingsPatch {
@@ -166,16 +158,31 @@ pub struct SettingsSnapshot {
 }
 
 #[tauri::command]
-pub fn settings_get(app: AppHandle) -> SettingsSnapshot {
-    build_snapshot(&app)
+pub async fn settings_get(app: AppHandle) -> Result<SettingsSnapshot, String> {
+    blocking(move || Ok(build_snapshot(&app))).await
 }
 
 #[tauri::command]
-pub fn settings_update(patch: SettingsPatch, app: AppHandle) -> Result<SettingsSnapshot, String> {
+pub async fn settings_update(
+    patch: SettingsPatch,
+    app: AppHandle,
+) -> Result<SettingsSnapshot, String> {
+    blocking(move || update_settings_blocking(&app, patch)).await
+}
+
+fn update_settings_blocking(
+    app: &AppHandle,
+    patch: SettingsPatch,
+) -> Result<SettingsSnapshot, String> {
     let state = app.state::<AppState>();
-    let mut current = state.settings.write().map_err(|_| "设置状态不可用")?;
+    let _mutation = state
+        .settings_update
+        .lock()
+        .map_err(|_| "设置状态锁不可用".to_owned())?;
+    let current = state.settings.read().map_err(|_| "设置状态不可用")?.clone();
     let mut next = current.clone();
-    let shortcuts_changed = patch.launcher_hotkey.is_some() || patch.clipboard_hotkey.is_some();
+    let change_launcher = patch.launcher_hotkey.is_some();
+    let change_clipboard = patch.clipboard_hotkey.is_some();
     if let Some(hotkey) = patch.launcher_hotkey {
         next.launcher_hotkey = hotkey.trim().to_owned();
     }
@@ -239,40 +246,30 @@ pub fn settings_update(patch: SettingsPatch, app: AppHandle) -> Result<SettingsS
         || next.clipboard_max_items != current.clipboard_max_items;
     let limits = limits_changed.then(|| next.clip_limits(tao_core::now_secs()));
     let resuming = !current.clipboard_enabled && next.clipboard_enabled;
-    let mut clips = if limits_changed || resuming {
-        Some(state.clipboard.write().map_err(|_| "剪贴板不可用")?)
+
+    // Only background mutations take settings_update. Do not hold any lock
+    // needed by AppKit during registration or rollback.
+    let previous_shortcuts = if change_launcher || change_clipboard {
+        Some(change_shortcuts(app, |active| {
+            active.updated(&next, change_launcher, change_clipboard)
+        })?)
     } else {
         None
     };
-
-    // Validate and acquire state locks before changing anything outside SQLite.
-    if shortcuts_changed {
-        register_shortcuts_strict(&app, &next, &current)?;
-    }
-    let autostart_change = patch
-        .launch_at_login
-        .filter(|&enabled| enabled != is_autostart_enabled());
-    if let Some(enabled) = autostart_change
-        && let Err(error) = set_autostart_enabled(enabled)
-    {
-        if shortcuts_changed {
-            apply_initial_shortcuts(&app, &current);
-        }
-        return Err(error);
-    }
-    if let Err(mut error) = state.db.save_settings(&json, registry.as_deref(), limits) {
-        if shortcuts_changed {
-            apply_initial_shortcuts(&app, &current);
-        }
-        if let Some(enabled) = autostart_change
-            && let Err(rollback) = set_autostart_enabled(!enabled)
+    let result = with_autostart_change(patch.launch_at_login, || {
+        state.db.save_settings(&json, registry.as_deref(), limits)
+    });
+    if let Err(mut error) = result {
+        if let Some(previous) = previous_shortcuts
+            && let Err(rollback) = change_shortcuts(app, |_| Ok(previous))
         {
-            error.push_str(&format!("，恢复开机自启失败：{rollback}"));
+            error.push_str(&format!("，恢复热键失败：{rollback}"));
         }
         return Err(error);
     }
 
-    if let Some(history) = clips.as_mut() {
+    if limits_changed || resuming {
+        let mut history = state.clipboard.write().map_err(|_| "剪贴板不可用")?;
         if let Some(limits) = limits {
             limits.apply(&mut history.items);
         }
@@ -280,9 +277,7 @@ pub fn settings_update(patch: SettingsPatch, app: AppHandle) -> Result<SettingsS
             history.last_change = tao_platform::clipboard_change_count();
         }
     }
-    *current = next;
-    drop(clips);
-    drop(current);
+    *state.settings.write().map_err(|_| "设置状态不可用")? = next;
 
     if registry.is_some()
         && let Ok(mut cache) = state.store_cache.lock()
@@ -290,12 +285,12 @@ pub fn settings_update(patch: SettingsPatch, app: AppHandle) -> Result<SettingsS
         *cache = None;
     }
     if hide_on_blur_changed {
-        crate::panel::sync_outside_click_monitor(&app);
+        crate::panel::sync_outside_click_monitor(app);
     }
 
-    let snapshot = build_snapshot(&app);
+    let snapshot = build_snapshot(app);
     if app_icon_sync_needed {
-        sync_app_icon(&app, &snapshot.settings, None, true);
+        sync_app_icon(app, &snapshot.settings, None, true);
     }
     let _ = app.emit("settings:updated", &snapshot.settings);
     Ok(snapshot)
@@ -361,138 +356,36 @@ pub fn sync_app_icon(
 }
 
 #[tauri::command]
-pub fn settings_open_accessibility() -> Result<(), String> {
-    open_accessibility_settings().map_err(|error| format!("无法打开系统辅助功能设置：{error}"))
+pub async fn settings_open_accessibility() -> Result<(), String> {
+    blocking(|| {
+        open_accessibility_settings().map_err(|error| format!("无法打开系统辅助功能设置：{error}"))
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn settings_clear_clipboard(app: AppHandle) -> Result<SettingsSnapshot, String> {
-    let state = app.state::<AppState>();
-    let mut guard = state.clipboard.write().map_err(|_| "剪贴板不可用")?;
-    state.db.clear_clipboard().map_err(str::to_owned)?;
-    guard.items.clear();
-    guard.last_change = tao_platform::clipboard_change_count();
-    drop(guard);
-    let _ = app.emit("clipboard:cleared", ());
-    Ok(build_snapshot(&app))
+pub async fn settings_clear_clipboard(app: AppHandle) -> Result<SettingsSnapshot, String> {
+    blocking(move || {
+        let state = app.state::<AppState>();
+        let mut guard = state.clipboard.write().map_err(|_| "剪贴板不可用")?;
+        state.db.clear_clipboard().map_err(str::to_owned)?;
+        guard.items.clear();
+        guard.last_change = tao_platform::clipboard_change_count();
+        drop(guard);
+        let _ = app.emit("clipboard:cleared", ());
+        Ok(build_snapshot(&app))
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn settings_reset_usage(app: AppHandle) -> Result<SettingsSnapshot, String> {
-    let state = app.state::<AppState>();
-    state.db.clear_app_usage().map_err(str::to_owned)?;
-    if let Ok(mut index) = state.apps.write() {
-        index.reset_usage();
-    }
-    Ok(build_snapshot(&app))
-}
-
-/// Register initial shortcuts at startup. Failures are recorded in
-/// `AppState.shortcuts` rather than crashing app startup so the user can
-/// resolve conflicts inside Settings.
-pub fn apply_initial_shortcuts(app: &AppHandle, settings: &AppSettings) {
-    let _ = app.global_shortcut().unregister_all();
-    let mut active = ActiveShortcuts::default();
-
-    match parse_hotkey(&settings.launcher_hotkey) {
-        Ok(shortcut) => match app.global_shortcut().register(shortcut) {
-            Ok(()) => active.launcher = Some(shortcut),
-            Err(error) => {
-                eprintln!(
-                    "Tao: failed to register launcher hotkey {}: {error}",
-                    settings.launcher_hotkey
-                );
-                active.launcher_error = Some(format!(
-                    "热键 {} 注册失败（可能已被系统或其他应用占用）",
-                    settings.launcher_hotkey
-                ));
-            }
-        },
-        Err(reason) => active.launcher_error = Some(reason),
-    }
-
-    match parse_hotkey(&settings.clipboard_hotkey) {
-        Ok(shortcut) => {
-            if active.launcher == Some(shortcut) {
-                active.clipboard_error = Some("剪贴板热键与唤起热键冲突".to_owned());
-            } else {
-                match app.global_shortcut().register(shortcut) {
-                    Ok(()) => active.clipboard = Some(shortcut),
-                    Err(error) => {
-                        eprintln!(
-                            "Tao: failed to register clipboard hotkey {}: {error}",
-                            settings.clipboard_hotkey
-                        );
-                        active.clipboard_error = Some(format!(
-                            "热键 {} 注册失败（可能已被系统或其他应用占用）",
-                            settings.clipboard_hotkey
-                        ));
-                    }
-                }
-            }
-        }
-        Err(reason) => active.clipboard_error = Some(reason),
-    }
-
-    let state = app.state::<AppState>();
-    if let Ok(mut guard) = state.shortcuts.lock() {
-        *guard = active;
-    }
-}
-
-fn register_shortcuts_strict(
-    app: &AppHandle,
-    next: &AppSettings,
-    previous: &AppSettings,
-) -> Result<(), String> {
-    let next_launcher = parse_hotkey(&next.launcher_hotkey)?;
-    let next_clipboard = parse_hotkey(&next.clipboard_hotkey)?;
-    if next_launcher == next_clipboard {
-        return Err("唤起主面板快捷键不能与剪贴板历史快捷键相同".to_owned());
-    }
-
-    let _ = app.global_shortcut().unregister_all();
-
-    if let Err(error) = app.global_shortcut().register(next_launcher) {
-        apply_initial_shortcuts(app, previous);
-        return Err(format!(
-            "唤起热键 {} 注册失败（可能已被系统或其他应用占用）：{error}",
-            next.launcher_hotkey
-        ));
-    }
-
-    if let Err(error) = app.global_shortcut().register(next_clipboard) {
-        apply_initial_shortcuts(app, previous);
-        return Err(format!(
-            "剪贴板热键 {} 注册失败（可能已被系统或其他应用占用）：{error}",
-            next.clipboard_hotkey
-        ));
-    }
-
-    let state = app.state::<AppState>();
-    if let Ok(mut guard) = state.shortcuts.lock() {
-        *guard = ActiveShortcuts {
-            launcher: Some(next_launcher),
-            clipboard: Some(next_clipboard),
-            launcher_error: None,
-            clipboard_error: None,
-        };
-    }
-
-    Ok(())
-}
-
-pub fn parse_hotkey(raw: &str) -> Result<Shortcut, String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Err("快捷键不能为空".to_owned());
-    }
-    let shortcut =
-        Shortcut::from_str(trimmed).map_err(|_| format!("无法识别的快捷键格式：{trimmed}"))?;
-    if shortcut.mods.is_empty() {
-        return Err("全局快捷键必须包含至少一个修饰键（⌘ / ⌥ / ⌃ / ⇧）".to_owned());
-    }
-    Ok(shortcut)
+pub async fn settings_reset_usage(app: AppHandle) -> Result<SettingsSnapshot, String> {
+    blocking(move || {
+        let state = app.state::<AppState>();
+        state.app_usage.reset(&state.apps, &state.db)?;
+        Ok(build_snapshot(&app))
+    })
+    .await
 }
 
 fn build_snapshot(app: &AppHandle) -> SettingsSnapshot {
@@ -533,16 +426,6 @@ fn build_snapshot(app: &AppHandle) -> SettingsSnapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn validates_hotkeys_requiring_modifiers() {
-        assert!(parse_hotkey("Alt+Space").is_ok());
-        assert!(parse_hotkey("Alt+Shift+KeyV").is_ok());
-        assert!(parse_hotkey("Command+Shift+Space").is_ok());
-        assert!(parse_hotkey("Space").is_err());
-        assert!(parse_hotkey("").is_err());
-        assert!(parse_hotkey("InvalidKey+Foo").is_err());
-    }
 
     #[test]
     fn sanitizes_out_of_range_settings() {

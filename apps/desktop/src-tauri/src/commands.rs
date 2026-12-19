@@ -1,18 +1,15 @@
-use std::collections::HashSet;
 use std::path::Path;
 use std::sync::LazyLock;
-use std::time::Duration;
 
 use serde::Serialize;
 use tao_core::{ResultItem, ResultKind, Scope, now_secs, relative_time_zh};
-use tao_platform::{
-    can_simulate_paste, launch_app, open_in_finder, open_path, paste_into_pid, write_clipboard,
-};
+use tao_platform::{launch_app, open_in_finder, open_path, paste_into_pid, write_clipboard};
 use tao_search::{SearchTerms, normalize_query};
 use tauri::{AppHandle, Manager};
 
-use crate::panel::{hide_panel_with_focus_policy, resize_panel_height};
+use crate::panel::{hide_panel_with_focus_policy, is_panel_visible, resize_panel_height};
 use crate::state::{AppState, FocusState, refresh_app_index, reload_plugins};
+use crate::tasks::{blocking, on_main};
 
 /// Maximum apps shown in the 8×4 idle (or Apps-scope) icon grid.
 const MAX_IDLE_APP_GRID_ITEMS: usize = 32;
@@ -25,14 +22,7 @@ const MAX_ROW_ITEMS: usize = 30;
 #[serde(rename_all = "camelCase")]
 pub struct Bootstrap {
     pub app_count: usize,
-    pub version: &'static str,
     pub theme: String,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PasteOutcome {
-    pub pasted: bool,
 }
 
 #[tauri::command]
@@ -55,11 +45,7 @@ pub async fn bootstrap(app: AppHandle) -> Bootstrap {
         .read()
         .map(|s| s.theme.clone())
         .unwrap_or_else(|_| "system".to_owned());
-    Bootstrap {
-        app_count,
-        version: env!("CARGO_PKG_VERSION"),
-        theme,
-    }
+    Bootstrap { app_count, theme }
 }
 
 #[tauri::command]
@@ -75,134 +61,84 @@ pub async fn search(
         query = rest.to_owned();
     }
 
-    let is_empty_query = query.trim().is_empty();
     if matches!(scope, Scope::All | Scope::Apps) {
         app.state::<AppState>().wait_for_apps().await;
     }
 
-    let (idle_app_limit, smart_plugin_inference) = {
-        let state = app.state::<AppState>();
-        state
-            .settings
-            .read()
-            .map(|s| (s.idle_app_limit(), s.smart_plugin_inference))
-            .unwrap_or((MAX_IDLE_APP_GRID_ITEMS, true))
-    };
+    blocking(move || search_local(&app.state::<AppState>(), &query, scope)).await
+}
 
-    // Non-search default view ("All" or "Apps"): show configured rows (16/24/32)
-    // of most recently/frequently used applications to fill the idle panel.
-    if is_empty_query && matches!(scope, Scope::All | Scope::Apps) {
-        let state = app.state::<AppState>();
-        let index = state.apps.read().map_err(|_| "索引不可用".to_owned())?;
-        return Ok(index.search("", idle_app_limit));
+fn search_local(state: &AppState, query: &str, scope: Scope) -> Result<Vec<ResultItem>, String> {
+    let (idle_limit, smart) = state
+        .settings
+        .read()
+        .map(|s| (s.idle_app_limit(), s.smart_plugin_inference))
+        .unwrap_or((MAX_IDLE_APP_GRID_ITEMS, true));
+
+    let mut items = Vec::new();
+    if matches!(scope, Scope::All | Scope::Apps) {
+        let apps = state.apps.read().map_err(|_| "索引不可用")?;
+        if query.trim().is_empty() {
+            return Ok(apps.search("", idle_limit));
+        }
+        let limit = if scope == Scope::Apps {
+            idle_limit
+        } else {
+            MAX_SEARCH_APP_GRID_ITEMS
+        };
+        items = apps.search(query, limit);
     }
-
-    let (mut items, row_items) = {
-        let state = app.state::<AppState>();
-        let app_items = if matches!(scope, Scope::All | Scope::Apps) {
-            let app_limit = if matches!(scope, Scope::Apps) {
-                idle_app_limit
-            } else {
-                MAX_SEARCH_APP_GRID_ITEMS
-            };
-            state
-                .apps
-                .read()
-                .map_err(|_| "索引不可用".to_owned())?
-                .search(&query, app_limit)
-        } else {
-            Vec::new()
-        };
-
-        let mut row_items = Vec::new();
-        let cmd_items = if matches!(scope, Scope::All | Scope::Commands) {
-            command_items(&query)
-        } else {
-            Vec::new()
-        };
-        let has_cmd_matches = !cmd_items.is_empty();
-        row_items.extend(cmd_items);
-
-        if matches!(scope, Scope::All | Scope::Plugins)
-            && let Ok(plugins) = state.plugins.read()
-        {
-            let plugin_scope = matches!(scope, Scope::Plugins);
-            let direct_plugins =
-                plugins.search(&query, plugin_scope, if plugin_scope { 20 } else { 6 });
-            let has_direct_plugins = !direct_plugins.is_empty();
-
-            if smart_plugin_inference && !is_empty_query {
-                let excluded_ids: HashSet<String> = direct_plugins
-                    .iter()
-                    .filter_map(|item| item.id.strip_prefix("plugin:").map(str::to_owned))
-                    .collect();
-                let allow_weak = if plugin_scope {
-                    !has_direct_plugins
-                } else {
-                    app_items.is_empty() && !has_direct_plugins && !has_cmd_matches
-                };
-                row_items.extend(plugins.infer(&query, allow_weak, &excluded_ids, 4));
-            }
-
-            row_items.extend(direct_plugins);
-        }
-        if matches!(scope, Scope::All | Scope::Clipboard) {
-            let clip_scope = matches!(scope, Scope::Clipboard);
-            row_items.extend(clipboard_items(
-                state.inner(),
-                &query,
-                clip_scope,
-                if clip_scope { MAX_ROW_ITEMS } else { 8 },
-            ));
-        }
-
-        (app_items, row_items)
-    };
-
-    // The UI merges the asynchronous file batch and performs the final ranking.
-    items.extend(row_items);
+    if matches!(scope, Scope::All | Scope::Commands) {
+        items.extend(command_items(query));
+    }
+    if matches!(scope, Scope::All | Scope::Plugins)
+        && let Ok(plugins) = state.plugins.read()
+    {
+        items.extend(plugins.search(query, scope, smart, items.is_empty()));
+    }
+    if matches!(scope, Scope::All | Scope::Clipboard) {
+        let only_clips = scope == Scope::Clipboard;
+        items.extend(clipboard_items(
+            state,
+            query,
+            only_clips,
+            if only_clips { MAX_ROW_ITEMS } else { 8 },
+        ));
+    }
     Ok(items)
 }
 
 #[tauri::command]
 pub async fn search_files(query: String) -> Result<Vec<ResultItem>, String> {
-    tauri::async_runtime::spawn_blocking(move || tao_search::search_files(&query, 24))
-        .await
-        .map_err(|error| error.to_string())
+    blocking(move || Ok(tao_search::search_files(&query, 24))).await
 }
 
 #[tauri::command]
-pub fn clipboard_paste(
-    item_id: String,
-    app: AppHandle,
-    state: tauri::State<'_, AppState>,
-) -> Result<PasteOutcome, String> {
-    copy_clipboard_item(state.inner(), &item_id)?;
-
-    if !can_simulate_paste() {
-        return Ok(PasteOutcome { pasted: false });
-    }
-
-    let Some(target_pid) = app.try_state::<FocusState>().and_then(|focus| focus.get()) else {
-        return Ok(PasteOutcome { pasted: false });
-    };
-
-    hide_panel_with_focus_policy(&app, false);
-    std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(80));
-        paste_into_pid(target_pid);
-    });
-
-    Ok(PasteOutcome { pasted: true })
+pub async fn clipboard_paste(item_id: String, app: AppHandle) -> Result<(), String> {
+    let target = app.state::<FocusState>().get();
+    blocking(move || {
+        let change = copy_clipboard_item(&app.state::<AppState>(), &item_id)?;
+        let destination = on_main(&app, move |app| {
+            if !is_panel_visible(app) || app.state::<FocusState>().get() != target {
+                return Ok(None);
+            }
+            hide_panel_with_focus_policy(app, true);
+            Ok(target)
+        })?;
+        if let Some(pid) = destination {
+            paste_into_pid(pid, change);
+        }
+        Ok(())
+    })
+    .await
 }
 
 #[tauri::command]
 pub async fn execute(item_id: String, app: AppHandle) -> Result<(), String> {
-    if item_id.starts_with("clip:") {
-        let state = app.state::<AppState>();
-        return copy_clipboard_item(state.inner(), &item_id);
-    }
+    blocking(move || execute_item(&app, &item_id)).await
+}
 
+fn execute_item(app: &AppHandle, item_id: &str) -> Result<(), String> {
     if let Some(path) = item_id.strip_prefix("file:") {
         return app
             .state::<FocusState>()
@@ -230,31 +166,24 @@ pub async fn execute(item_id: String, app: AppHandle) -> Result<(), String> {
             .handoff(launch_app(&path))
             .map_err(|error| error.to_string())?;
 
-        let usage = state
-            .apps
-            .write()
-            .ok()
-            .and_then(|mut index| index.bump_usage(entry_id));
-        if let Some((uses, last_used_at)) = usage {
-            state.db.record_app_usage(entry_id, uses, last_used_at);
+        // The launch succeeded even if the optional usage write fails.
+        if let Err(error) = state.app_usage.record(&state.apps, &state.db, entry_id) {
+            eprintln!("Tao: failed to record application usage: {error}");
         }
-
         return Ok(());
     }
 
-    match item_id.as_str() {
+    match item_id {
         "cmd:quit" => {
             app.exit(0);
             Ok(())
         }
         "cmd:reindex" => {
-            let handle = app.clone();
-            let _ = tauri::async_runtime::spawn_blocking(move || refresh_app_index(&handle)).await;
+            refresh_app_index(app);
             Ok(())
         }
         "cmd:reload-plugins" => {
-            let state = app.state::<AppState>();
-            reload_plugins(&state);
+            reload_plugins(&app.state::<AppState>());
             Ok(())
         }
         "cmd:open-plugins-dir" => {
@@ -268,7 +197,7 @@ pub async fn execute(item_id: String, app: AppHandle) -> Result<(), String> {
     }
 }
 
-fn copy_clipboard_item(state: &AppState, item_id: &str) -> Result<(), String> {
+fn copy_clipboard_item(state: &AppState, item_id: &str) -> Result<isize, String> {
     let id = item_id
         .strip_prefix("clip:")
         .and_then(|raw| raw.parse::<i64>().ok())
@@ -289,8 +218,7 @@ fn copy_clipboard_item(state: &AppState, item_id: &str) -> Result<(), String> {
         .map(|item| item.text.clone())
         .ok_or_else(|| "剪贴板条目不存在".to_owned())?;
 
-    write_clipboard(&text);
-    Ok(())
+    write_clipboard(&text)
 }
 
 fn strip_command_prefix(query: &str) -> Option<&str> {
@@ -423,11 +351,11 @@ fn clipboard_items(
     };
     let limits = settings.clip_limits(now);
     drop(settings);
-    let Ok(history) = state.clipboard.read() else {
+    // Snapshot Arc-backed text so a broad search never holds up the writer.
+    let Ok(items) = state.clipboard.read().map(|history| history.items.clone()) else {
         return Vec::new();
     };
-    history
-        .items
+    items
         .iter()
         .filter(|item| limits.keeps(item) && matches(&item.text))
         .take(limit)
@@ -464,6 +392,48 @@ fn clipboard_items(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tao_plugin_host::PluginRegistry;
+
+    #[test]
+    fn stock_input_survives_keyword_matching_and_deduplication() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../plugins/examples");
+        let plugins = PluginRegistry::load_from_roots(&[root]);
+        let cases: Vec<(String, String, Option<String>, bool)> =
+            serde_json::from_str(include_str!("../../tests/stockQueries.json")).unwrap();
+        for (query, _, market, pass_input) in cases {
+            for scope in [Scope::All, Scope::Plugins] {
+                let matches = plugins.search(&query, scope, true, true);
+                let mut stock = matches
+                    .iter()
+                    .filter(|item| item.id == "plugin:com.tao.stock-monitor");
+                let serialized = serde_json::to_value(stock.next()).unwrap();
+                assert_eq!(
+                    serialized.get("matchType").and_then(|value| value.as_str()),
+                    pass_input.then_some("regex"),
+                    "{query}"
+                );
+                if pass_input {
+                    let label = if market.as_deref() == Some("US") {
+                        "查询美股实时行情"
+                    } else {
+                        "查询加密货币实时行情"
+                    };
+                    assert_eq!(
+                        serialized["subtitle"],
+                        format!("智能推荐 · {label}"),
+                        "{query}"
+                    );
+                }
+                assert!(stock.next().is_none(), "duplicate {query}");
+            }
+        }
+        let direct = plugins.search("btc", Scope::All, false, true);
+        assert!(
+            direct
+                .iter()
+                .any(|item| item.id == "plugin:com.tao.stock-monitor" && item.match_type.is_none())
+        );
+    }
 
     #[test]
     fn clipboard_search_is_literal_and_case_insensitive() {

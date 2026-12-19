@@ -1,0 +1,22 @@
+[
+  ["btc", "btc", null, true],
+  ["eth", "eth", null, true],
+  ["$btc", "BTC", "CRYPTO", true],
+  ["$eth", "ETH", "CRYPTO", true],
+  ["$link", "LINK", "CRYPTO", true],
+  ["$BUSD", "BUSD", "CRYPTO", true],
+  ["$USDT", "USDT", "CRYPTO", true],
+  ["$NVDA", "NVDA", "US", true],
+  ["$LINK/USDT", "LINK", "CRYPTO", true],
+  ["$ETH.crypto", "ETH", "CRYPTO", true],
+  ["link/usdt", "LINK", "CRYPTO", true],
+  ["LINKUSDT", "LINK", "CRYPTO", true],
+  ["NEARUSDT", "NEAR", "CRYPTO", true],
+  ["$BTCUSD", "BTC", "CRYPTO", true],
+  ["SOL-USD", "SOL", "CRYPTO", true],
+  ["$ABC/BUSD", "ABC", "CRYPTO", true],
+  ["$ABCUSDT", "ABC", "CRYPTO", true],
+  ["sol", "sol", null, false],
+  ["link", "link", null, false],
+  ["BUSD", "BUSD", null, false]
+]

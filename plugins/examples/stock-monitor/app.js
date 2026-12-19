@@ -20,7 +20,8 @@ const STORAGE_PREFS_KEY = "prefs_v1";
 const STORAGE_CACHE_KEY = "quote_cache_v1";
 const MAX_WATCHLIST_SIZE = 120;
 const POLL_INTERVAL_MS = 3_000;
-const SPARKLINE_TTL_MS = 60_000;
+const TREND_TTL_MS = 60_000;
+const SPARKLINE_BATCH_SIZE = 8;
 
 const STARTER_PORTFOLIO_IDS = [
   "sh600519",
@@ -50,13 +51,13 @@ const refreshIcon = document.getElementById("refresh-icon");
 
 // Runtime State
 let watchlist = []; // Array of StockMetadata & { pinned?: boolean }
-let quotesById = new Map(); // id -> QuoteData
-let sparklinesById = new Map(); // id -> { points: [{label, price}], prevClose, fetchedAt }
-let detailTrendCache = new Map(); // `${id}:${range}` -> { points, prevClose, fetchedAt }
-let tickFlashById = new Map(); // id -> "tick-up" | "tick-down"
+const quotesById = new Map();
+const trendCache = new Map(); // id:range -> { points, prevClose, fetchedAt }
+const pendingTrends = new Map(); // id:range -> in-flight request
+const tickFlashById = new Map();
 
 let selectedId = "";
-let marketFilter = "ALL"; // "ALL" | "CN" | "HK" | "US"
+let marketFilter = "ALL";
 let searchScope = "ALL";
 let sortMode = "custom"; // "custom" | "pct-desc" | "pct-asc"
 let colorMode = "red-up"; // "red-up" | "green-up" | "mono"
@@ -66,7 +67,7 @@ let chartRange = "1D"; // "1D" | "5D" | "1M"
 
 let searchOpen = false;
 let searchResults = [];
-let searchQuotesById = new Map();
+const searchQuotesById = new Map();
 let searchActiveIndex = 0;
 let searchLoading = false;
 let searchSeq = 0;
@@ -74,7 +75,7 @@ let searchDebounceTimer = null;
 
 let quoteFetchInFlight = false;
 let sparklineQueueRunning = false;
-let pollTimer = null;
+let sparklineCursor = 0;
 let cacheSaveTimer = null;
 
 const httpFetch = (url) => tao.http.fetch(url);
@@ -120,10 +121,7 @@ function dirClass(val) {
 }
 
 function textDirClass(val) {
-  if (typeof val !== "number" || !Number.isFinite(val)) return "is-flat";
-  if (val > 0.00005) return "is-up";
-  if (val < -0.00005) return "is-down";
-  return "is-flat";
+  return "is-" + dirClass(val);
 }
 
 function mktBadgeClass(market) {
@@ -133,16 +131,11 @@ function mktBadgeClass(market) {
   return "mkt-us";
 }
 
-function syncEscapeBehavior() {
-  const interceptEsc =
-    searchOpen || (document.activeElement === searchInput && searchInput.value.length > 0);
-  tao.ui.setEscapeAutoClose(!interceptEsc);
-}
-
 function setSearchOpen(open) {
   searchOpen = open;
   searchPopover.hidden = !open;
-  syncEscapeBehavior();
+  const editing = document.activeElement === searchInput && searchInput.value.length > 0;
+  tao.ui.setEscapeAutoClose(!open && !editing);
 }
 
 function applyColorMode(mode, persist = true) {
@@ -164,8 +157,10 @@ function applyLayoutMode(mode, persist = true) {
   layoutMode = mode === "table" ? "table" : "split";
   document.getElementById("layout-label").textContent =
     layoutMode === "split" ? "分栏" : "列表";
-  renderWatchlist();
-  if (persist) void savePrefs();
+  if (persist) {
+    renderWatchlist();
+    void savePrefs();
+  }
 }
 
 function applySortMode(mode, persist = true) {
@@ -176,8 +171,10 @@ function applySortMode(mode, persist = true) {
     "pct-asc": "跌幅↑",
   };
   document.getElementById("sort-label").textContent = labels[sortMode] || "自选序";
-  renderWatchlist();
-  if (persist) void savePrefs();
+  if (persist) {
+    renderWatchlist();
+    void savePrefs();
+  }
 }
 
 // ---------- Persistence ----------
@@ -270,9 +267,7 @@ async function restoreState() {
       if (savedPrefs.badgeMetric === "amt") badgeMetric = "amt";
       if (savedPrefs.colorMode) applyColorMode(savedPrefs.colorMode, false);
       if (savedPrefs.sortMode) applySortMode(savedPrefs.sortMode, false);
-      if (savedPrefs.layoutMode) layoutMode = savedPrefs.layoutMode === "table" ? "table" : "split";
-      document.getElementById("layout-label").textContent =
-        layoutMode === "split" ? "分栏" : "列表";
+      if (savedPrefs.layoutMode) applyLayoutMode(savedPrefs.layoutMode, false);
     }
 
     if (savedCache && typeof savedCache === "object") {
@@ -299,19 +294,13 @@ async function restoreState() {
 }
 
 // ---------- SVG Chart Builders ----------
-function buildSparklineSvg(entry, quote, dir) {
+function buildSparklineSvg(entry, quote, dir = dirClass(quote?.diff)) {
   const width = 66;
   const height = 22;
   const rawPts = entry?.points;
-  let prices = Array.isArray(rawPts) && rawPts.length >= 2
+  const prices = Array.isArray(rawPts) && rawPts.length >= 2
     ? downsampleSeries(rawPts, 28).map((p) => p.price)
     : null;
-
-  if (!prices && quote && quote.price > 0) {
-    const pc = quote.prevClose || quote.price;
-    const op = quote.open || pc;
-    prices = [pc, op, (op + quote.price) / 2, quote.price];
-  }
 
   if (!prices || prices.length < 2) {
     return `<svg width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" aria-hidden="true">
@@ -332,12 +321,7 @@ function buildSparklineSvg(entry, quote, dir) {
     })
     .join(" ");
   const baseY = (height - 3 - ((prevClose - min) / span) * (height - 6)).toFixed(1);
-  const strokeVar =
-    dir === "up"
-      ? "var(--quote-up)"
-      : dir === "down"
-        ? "var(--quote-down)"
-        : "var(--quote-flat)";
+  const strokeVar = `var(--quote-${dir})`;
 
   return `<svg width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" aria-hidden="true">
     <line x1="1" y1="${baseY}" x2="${width - 1}" y2="${baseY}" stroke="var(--tao-border)" stroke-dasharray="2 2" stroke-width="1" />
@@ -345,29 +329,18 @@ function buildSparklineSvg(entry, quote, dir) {
   </svg>`;
 }
 
-function buildDetailChartSvg(stock, quote, trendEntry) {
+function buildDetailChartSvg(quote, trendEntry) {
   const width = 264;
   const height = 104;
-  let points =
+  const points =
     trendEntry?.points && trendEntry.points.length >= 2
       ? downsampleSeries(trendEntry.points, 72)
       : null;
 
-  if (!points && quote && quote.price > 0) {
-    const pc = quote.prevClose || quote.price;
-    const op = quote.open || pc;
-    points = [
-      { label: "开盘", price: op },
-      { label: "盘中", price: quote.low || op },
-      { label: "盘中", price: quote.high || quote.price },
-      { label: "最新", price: quote.price },
-    ];
-  }
-
   if (!points || points.length < 2) {
     return {
       svg: `<svg width="100%" height="${height}" viewBox="0 0 ${width} ${height}">
-        <text x="50%" y="52%" text-anchor="middle" fill="var(--tao-text-muted)" font-size="11">正在加载走势…</text>
+        <text x="50%" y="52%" text-anchor="middle" fill="var(--tao-text-muted)" font-size="11">暂无走势</text>
       </svg>`,
       points: [],
       coords: [],
@@ -405,23 +378,10 @@ function buildDetailChartSvg(stock, quote, trendEntry) {
     ((prevClose - min) / span) * (height - 14)
   ).toFixed(1);
 
-  const refDiff =
-    chartRange === "1D"
-      ? (quote?.diff ?? points[points.length - 1].price - prevClose)
-      : points[points.length - 1].price - prevClose;
-  const dir = dirClass(refDiff);
-  const strokeVar =
-    dir === "up"
-      ? "var(--quote-up)"
-      : dir === "down"
-        ? "var(--quote-down)"
-        : "var(--quote-flat)";
-  const fillVar =
-    dir === "up"
-      ? "var(--quote-up-bg)"
-      : dir === "down"
-        ? "var(--quote-down-bg)"
-        : "var(--quote-flat-bg)";
+  const change = points.at(-1).price - prevClose;
+  const dir = dirClass(chartRange === "1D" ? quote?.diff ?? change : change);
+  const strokeVar = `var(--quote-${dir})`;
+  const fillVar = `var(--quote-${dir}-bg)`;
   const last = coords[coords.length - 1];
 
   const svg = `<svg id="detail-chart-svg" width="100%" height="${height}" viewBox="0 0 ${width} ${height}" preserveAspectRatio="none">
@@ -481,22 +441,19 @@ function renderQuickPicks() {
     .join("");
 }
 
-function getFilteredWatchlist() {
+function renderMarketCounts() {
   document.getElementById("cnt-ALL").textContent = String(watchlist.length);
-  document.getElementById("cnt-CN").textContent = String(
-    watchlist.filter((s) => s.market === "CN").length,
-  );
-  document.getElementById("cnt-HK").textContent = String(
-    watchlist.filter((s) => s.market === "HK").length,
-  );
-  document.getElementById("cnt-US").textContent = String(
-    watchlist.filter((s) => s.market === "US").length,
-  );
-  document.getElementById("cnt-CRYPTO").textContent = String(
-    watchlist.filter((s) => s.market === "CRYPTO").length,
-  );
+  const counts = { CN: 0, HK: 0, US: 0, CRYPTO: 0 };
+  for (const { market } of watchlist) {
+    if (Object.hasOwn(counts, market)) counts[market]++;
+  }
+  for (const [market, count] of Object.entries(counts)) {
+    document.getElementById("cnt-" + market).textContent = String(count);
+  }
+}
 
-  let items =
+function getFilteredWatchlist() {
+  const items =
     marketFilter === "ALL"
       ? [...watchlist]
       : watchlist.filter((s) => s.market === marketFilter);
@@ -520,9 +477,16 @@ function getFilteredWatchlist() {
   return items;
 }
 
-let activeChartState = null;
+function visibleSelection() {
+  return watchlist.find(
+    (stock) => stock.id === selectedId && (marketFilter === "ALL" || stock.market === marketFilter),
+  );
+}
 
-function renderWatchlist() {
+let activeChartState = null;
+let lastSessionMinute = -1;
+
+function renderWatchlist(items = getFilteredWatchlist()) {
   const isEmpty = watchlist.length === 0;
   mainStage.classList.toggle("is-empty-mode", isEmpty);
   mainStage.classList.toggle(
@@ -530,36 +494,35 @@ function renderWatchlist() {
     !isEmpty && layoutMode === "table",
   );
 
-  if (isEmpty) {
-    getFilteredWatchlist(); // sync zero tab counts
-    renderQuickPicks();
-    detailPane.innerHTML = "";
-    return;
-  }
-
-  const items = getFilteredWatchlist();
-  if (items.length > 0 && !items.some((s) => s.id === selectedId)) {
-    selectedId = items[0].id;
-  }
-
   if (items.length === 0) {
-    watchlistScroll.innerHTML = `<div class="watchlist-filter-empty">当前市场分组暂无监控股票</div>`;
+    selectedId = "";
+    activeChartState = null;
     detailPane.innerHTML = "";
+    watchlistScroll.innerHTML = isEmpty
+      ? ""
+      : '<div class="watchlist-filter-empty">当前市场分组暂无监控股票</div>';
     return;
   }
+  const selected = items.find((s) => s.id === selectedId) ?? items[0];
+  selectedId = selected.id;
 
   const now = new Date();
+  lastSessionMinute = Math.floor(now.getTime() / 60_000);
+  const sessions = new Map();
   watchlistScroll.innerHTML = items
     .map((stock) => {
       const q = quotesById.get(stock.id);
       const dec = priceDecimals(stock, q?.price);
       const diff = q?.diff ?? null;
       const pct = q?.pct ?? null;
-      const dir = q ? dirClass(diff) : "flat";
-      const tCls = q ? textDirClass(diff) : "is-flat";
+      const dir = dirClass(diff);
+      const tCls = "is-" + dir;
       const flash = tickFlashById.get(stock.id) || "";
-      const session = getMarketTradingStatus(stock.market, now);
-      const sparkEntry = sparklinesById.get(stock.id);
+      if (!sessions.has(stock.market)) {
+        sessions.set(stock.market, getMarketTradingStatus(stock.market, now));
+      }
+      const session = sessions.get(stock.market);
+      const sparkEntry = trendCache.get(`${stock.id}:1D`);
 
       const priceStr = q
         ? `${stock.currency}${formatPrice(stock, q.price)}`
@@ -591,7 +554,7 @@ function renderWatchlist() {
           <span>${escapeHtml(session.label)}</span>
         </div>
 
-        <div class="sparkline-cell">
+        <div class="sparkline-cell" id="spark-${escapeHtml(stock.id)}">
           ${buildSparklineSvg(sparkEntry, q, dir)}
         </div>
 
@@ -624,12 +587,11 @@ function renderWatchlist() {
     .join("");
 
   if (layoutMode === "split") {
-    renderDetailPane();
+    renderDetailPane(selected, sessions.get(selected.market));
   }
 }
 
-function renderDetailPane() {
-  const stock = watchlist.find((s) => s.id === selectedId);
+function renderDetailPane(stock = visibleSelection(), session) {
   if (!stock) {
     detailPane.innerHTML = "";
     activeChartState = null;
@@ -639,44 +601,21 @@ function renderDetailPane() {
   const q = quotesById.get(stock.id);
   const dec = priceDecimals(stock, q?.price);
   const tCls = q ? textDirClass(q.diff) : "is-flat";
-  const session = getMarketTradingStatus(stock.market);
-  const cacheKey = `${stock.id}:${chartRange}`;
-  const trendEntry =
-    chartRange === "1D"
-      ? detailTrendCache.get(cacheKey) || sparklinesById.get(stock.id)
-      : detailTrendCache.get(cacheKey);
+  session ??= getMarketTradingStatus(stock.market);
+  const trendEntry = trendCache.get(`${stock.id}:${chartRange}`);
 
-  const chartBuilt = buildDetailChartSvg(stock, q, trendEntry);
-  activeChartState = { ...chartBuilt, stock };
+  const chartBuilt = buildDetailChartSvg(q, trendEntry);
+  const { points, prevClose } = chartBuilt;
+  activeChartState = points.length ? { ...chartBuilt, stock } : null;
 
   const isCrypto = stock.market === "CRYPTO";
-  const defaultReadout =
-    chartRange === "1D"
-      ? isCrypto
-        ? `虚线24H开盘 ${formatPrice(stock, q?.open)}`
-        : `虚线昨收 ${formatPrice(stock, q?.prevClose)}`
-      : chartRange === "5D"
-        ? isCrypto
-          ? "近 5 日 2H K线走势"
-          : "近 5 个交易日分时走势"
-        : isCrypto
-          ? "近 30 日日线收盘走势"
-          : "近 25 个交易日日K收盘走势";
-
-  const axisLabels =
-    chartRange === "1D"
-      ? isCrypto
-        ? ["24H前", "12H前", "现在"]
-        : stock.market === "US"
-          ? ["09:30 ET", "12:45", "16:00"]
-          : stock.market === "HK"
-            ? ["09:30", "12:00/13:00", "16:00"]
-            : ["09:30", "11:30/13:00", "15:00"]
-      : [
-          chartBuilt.points[0]?.label?.slice(0, 5) || "",
-          "",
-          chartBuilt.points[chartBuilt.points.length - 1]?.label?.slice(0, 5) || "",
-        ];
+  const defaultReadout = points.length
+    ? "虚线基准 " + formatPrice(stock, prevClose)
+    : "";
+  // Label only observed data. Providers may sample the same range differently.
+  const axisLabels = points.length
+    ? [points[0].label, "", points.at(-1).label]
+    : ["", "", ""];
 
   const priceHero = q
     ? `${stock.currency}${formatPrice(stock, q.price)}`
@@ -844,6 +783,7 @@ async function refreshAllQuotes(isManual = false) {
       if (secidUpdated) void saveWatchlist();
     }
 
+    const hadFlash = tickFlashById.size > 0;
     tickFlashById.clear();
     for (const [id, nextQuote] of quotes.entries()) {
       const prevQuote = quotesById.get(id);
@@ -860,7 +800,7 @@ async function refreshAllQuotes(isManual = false) {
       quotesById.set(id, nextQuote);
 
       // Append live point to existing 1D sparkline buffer
-      const sp = sparklinesById.get(id);
+      const sp = trendCache.get(`${id}:1D`);
       if (sp && Array.isArray(sp.points) && sp.points.length > 0) {
         const last = sp.points[sp.points.length - 1];
         if (Math.abs(last.price - nextQuote.price) > 0.00005) {
@@ -878,9 +818,14 @@ async function refreshAllQuotes(isManual = false) {
       liveStatusText.textContent = "网络不可用，显示本地缓存行情";
     }
 
-    renderIndices();
-    renderWatchlist();
-    void ensureSparklinesLoaded();
+    if (CORE_INDICES.some((index) => quotes.has(index.id))) renderIndices();
+    const items = getFilteredWatchlist();
+    // Keep session labels current even when the quote providers are offline.
+    const newMinute = lastSessionMinute !== Math.floor(Date.now() / 60_000);
+    if (items.length && (hadFlash || newMinute || items.some((s) => quotes.has(s.id)))) {
+      renderWatchlist(items);
+    }
+    void ensureSparklinesLoaded(items);
   } catch {
     liveDot.classList.remove("live");
     liveStatusText.textContent = "行情请求失败，稍后自动重试";
@@ -892,53 +837,52 @@ async function refreshAllQuotes(isManual = false) {
   }
 }
 
-async function ensureSelectedTrendLoaded(force = false) {
-  const stock = watchlist.find((s) => s.id === selectedId);
-  if (!stock) return;
-  const cacheKey = `${stock.id}:${chartRange}`;
-  const existing = detailTrendCache.get(cacheKey);
-  const now = Date.now();
-  if (!force && existing && now - existing.fetchedAt < SPARKLINE_TTL_MS) {
-    return;
-  }
-
-  const targetId = stock.id;
-  const targetRange = chartRange;
-  const trend = await fetchStockTrend(httpFetch, stock, targetRange);
-  if (!trend) return;
-
-  const entry = { ...trend, fetchedAt: Date.now() };
-  detailTrendCache.set(`${targetId}:${targetRange}`, entry);
-  if (targetRange === "1D") {
-    sparklinesById.set(targetId, entry);
-  }
-  if (selectedId === targetId && chartRange === targetRange) {
-    renderWatchlist();
-  }
+function needsTrend(key) {
+  const entry = trendCache.get(key);
+  return !entry || Date.now() - entry.fetchedAt >= TREND_TTL_MS;
 }
 
-async function ensureSparklinesLoaded() {
-  if (sparklineQueueRunning || watchlist.length === 0) return;
+// The list and the detail pane share the same 1D series, including while loading.
+function loadTrend(stock, range, force = false) {
+  const key = `${stock.id}:${range}`;
+  const pending = pendingTrends.get(key);
+  if (pending) return pending;
+  if (!force && !needsTrend(key)) return;
+
+  const request = fetchStockTrend(httpFetch, stock, range)
+    .then((trend) => {
+      if (!trend) return;
+      trendCache.set(key, { ...trend, fetchedAt: Date.now() });
+      if (range === "1D") {
+        const cell = document.getElementById(`spark-${stock.id}`);
+        if (cell) cell.innerHTML = buildSparklineSvg(trend, quotesById.get(stock.id));
+      }
+      if (layoutMode === "split" && selectedId === stock.id && chartRange === range) {
+        renderDetailPane();
+      }
+    })
+    .finally(() => pendingTrends.delete(key));
+  pendingTrends.set(key, request);
+  return request;
+}
+
+function ensureSelectedTrendLoaded(force = false) {
+  const stock = visibleSelection();
+  if (stock) void loadTrend(stock, chartRange, force);
+}
+
+async function ensureSparklinesLoaded(items) {
+  if (sparklineQueueRunning || !items.length) return;
   sparklineQueueRunning = true;
   try {
-    const now = Date.now();
-    const candidates = getFilteredWatchlist()
-      .filter((s) => {
-        const entry = sparklinesById.get(s.id);
-        return !entry || now - entry.fetchedAt > SPARKLINE_TTL_MS;
-      })
-      .slice(0, 8);
-
-    for (const stock of candidates) {
-      const trend = await fetchStockTrend(httpFetch, stock, "1D");
-      if (trend) {
-        const entry = { ...trend, fetchedAt: Date.now() };
-        sparklinesById.set(stock.id, entry);
-        detailTrendCache.set(`${stock.id}:1D`, entry);
-      }
-    }
-    if (candidates.length > 0) {
-      renderWatchlist();
+    let remaining = SPARKLINE_BATCH_SIZE;
+    // Advance even after failed requests so the next batch reaches later rows.
+    for (let i = 0; i < items.length && remaining > 0; i++) {
+      const stock = items[sparklineCursor % items.length];
+      sparklineCursor = (sparklineCursor + 1) % items.length;
+      if (!needsTrend(`${stock.id}:1D`)) continue;
+      remaining--;
+      await loadTrend(stock, "1D");
     }
   } finally {
     sparklineQueueRunning = false;
@@ -946,8 +890,8 @@ async function ensureSparklinesLoaded() {
 }
 
 function triggerSearch() {
+  setSearchOpen(true);
   const q = searchInput.value;
-  // Immediate 0ms local match
   searchResults = searchLocalCatalog(q, searchScope).slice(0, 12);
   searchActiveIndex = 0;
   searchLoading = Boolean(q.trim());
@@ -955,8 +899,7 @@ function triggerSearch() {
 
   clearTimeout(searchDebounceTimer);
   const seq = ++searchSeq;
-  if (!q.trim()) {
-    searchLoading = false;
+  if (!searchLoading) {
     void hydrateSearchQuotes(searchResults, seq);
     return;
   }
@@ -994,56 +937,28 @@ async function hydrateSearchQuotes(items, seq) {
 }
 
 // ---------- Watchlist Mutations ----------
-function addStockToWatchlist(stockItem, { select = true, toast = true } = {}) {
-  if (!stockItem) return;
-  const existingIdx = watchlist.findIndex((s) => s.id === stockItem.id);
-  if (existingIdx !== -1) {
-    if (select) {
-      selectedId = stockItem.id;
-      if (marketFilter !== "ALL" && marketFilter !== stockItem.market) {
-        setMarketFilter("ALL");
-      }
-      renderWatchlist();
-      void ensureSelectedTrendLoaded();
+function addStockToWatchlist(stock) {
+  const existing = watchlist.some((s) => s.id === stock.id);
+  if (!existing) {
+    if (watchlist.length >= MAX_WATCHLIST_SIZE) {
+      void tao.ui.toast(`自选监控最多支持 ${MAX_WATCHLIST_SIZE} 只股票`);
+      return;
     }
-    return;
+    const snap = searchQuotesById.get(stock.id);
+    if (snap && !quotesById.has(stock.id)) quotesById.set(stock.id, snap);
+    watchlist.unshift({ ...stock, currency: currencyForMarket(stock.market), pinned: false });
+    renderMarketCounts();
+    void saveWatchlist();
+    void refreshAllQuotes();
+    void tao.ui.toast(`已加入监控：${stock.name} (${stock.symbol})`);
   }
 
-  if (watchlist.length >= MAX_WATCHLIST_SIZE) {
-    void tao.ui.toast(`自选监控最多支持 ${MAX_WATCHLIST_SIZE} 只股票`);
-    return;
-  }
-
-  const snap = searchQuotesById.get(stockItem.id);
-  if (snap && !quotesById.has(stockItem.id)) {
-    quotesById.set(stockItem.id, snap);
-  }
-
-  watchlist.unshift({
-    ...stockItem,
-    currency: currencyForMarket(stockItem.market),
-    pinned: false,
-  });
-
-  if (select) {
-    selectedId = stockItem.id;
-    if (marketFilter !== "ALL" && marketFilter !== stockItem.market) {
-      setMarketFilter("ALL");
-    }
-  }
-
-  void saveWatchlist();
+  selectedId = stock.id;
   void savePrefs();
-  renderWatchlist();
-  void refreshAllQuotes();
-  void ensureSelectedTrendLoaded(true);
-
-  if (toast) {
-    void tao.ui.toast(`已加入监控：${stockItem.name} (${stockItem.symbol})`);
-  }
+  showMarket(marketFilter === stock.market ? marketFilter : "ALL", !existing);
 }
 
-function removeStockFromWatchlist(id, toast = true) {
+function removeStockFromWatchlist(id) {
   const idx = watchlist.findIndex((s) => s.id === id);
   if (idx === -1) return;
   const [removed] = watchlist.splice(idx, 1);
@@ -1053,11 +968,19 @@ function removeStockFromWatchlist(id, toast = true) {
   }
   void saveWatchlist();
   void savePrefs();
+  renderMarketCounts();
   renderWatchlist();
   if (searchOpen) renderSearchPopover();
-  if (selectedId) void ensureSelectedTrendLoaded();
-  if (toast) {
-    void tao.ui.toast(`已移出监控：${removed.name}`);
+  ensureSelectedTrendLoaded();
+  void tao.ui.toast(`已移出监控：${removed.name}`);
+}
+
+function toggleWatched(stock) {
+  if (watchlist.some((s) => s.id === stock.id)) {
+    removeStockFromWatchlist(stock.id);
+  } else {
+    addStockToWatchlist(stock);
+    renderSearchPopover();
   }
 }
 
@@ -1073,7 +996,7 @@ function togglePinStock(id) {
 }
 
 async function copySelectedQuote() {
-  const stock = watchlist.find((s) => s.id === selectedId);
+  const stock = visibleSelection();
   if (!stock) return;
   const q = quotesById.get(stock.id);
   if (!q) {
@@ -1092,32 +1015,31 @@ async function copySelectedQuote() {
   }
 }
 
-function setMarketFilter(nextMarket) {
-  marketFilter = nextMarket;
-  document.querySelectorAll(".market-tab").forEach((el) => {
-    el.classList.toggle("is-active", el.dataset.market === nextMarket);
-  });
+function showMarket(nextMarket, forceTrend = false) {
+  if (marketFilter !== nextMarket) {
+    marketFilter = nextMarket;
+    document.querySelectorAll(".market-tab").forEach((el) => {
+      el.classList.toggle("is-active", el.dataset.market === nextMarket);
+    });
+  }
   renderWatchlist();
-  void ensureSelectedTrendLoaded();
+  ensureSelectedTrendLoaded(forceTrend);
+}
+
+function focusSearch() {
+  triggerSearch();
+  searchInput.focus();
 }
 
 // ---------- Event Listeners ----------
 searchInput.addEventListener("focus", () => {
-  setSearchOpen(true);
-  triggerSearch();
+  if (!searchOpen) triggerSearch();
 });
-
-searchInput.addEventListener("input", () => {
-  setSearchOpen(true);
-  syncEscapeBehavior();
-  triggerSearch();
-});
+searchInput.addEventListener("input", triggerSearch);
 
 searchClear.addEventListener("click", () => {
   searchInput.value = "";
-  syncEscapeBehavior();
-  triggerSearch();
-  searchInput.focus();
+  focusSearch();
 });
 
 document.addEventListener("mousedown", (event) => {
@@ -1137,8 +1059,7 @@ document.getElementById("search-scope-chips").addEventListener("click", (event) 
   document
     .querySelectorAll("[data-sscope]")
     .forEach((el) => el.classList.toggle("is-active", el === btn));
-  triggerSearch();
-  searchInput.focus();
+  focusSearch();
 });
 
 searchResultsList.addEventListener("click", (event) => {
@@ -1150,15 +1071,10 @@ searchResultsList.addEventListener("click", (event) => {
   if (!item) return;
 
   if (watchBtn) {
-    if (watchlist.some((s) => s.id === id)) {
-      removeStockFromWatchlist(id);
-    } else {
-      addStockToWatchlist(item, { select: true });
-    }
-    renderSearchPopover();
+    toggleWatched(item);
     searchInput.focus();
   } else if (row) {
-    addStockToWatchlist(item, { select: true });
+    addStockToWatchlist(item);
     setSearchOpen(false);
     searchInput.blur();
   }
@@ -1167,7 +1083,7 @@ searchResultsList.addEventListener("click", (event) => {
 document.getElementById("market-tabs").addEventListener("click", (event) => {
   const tab = event.target.closest("[data-market]");
   if (!tab) return;
-  setMarketFilter(tab.dataset.market);
+  showMarket(tab.dataset.market);
 });
 
 document.getElementById("btn-sort").addEventListener("click", () => {
@@ -1186,10 +1102,12 @@ document.getElementById("btn-layout-toggle").addEventListener("click", () => {
   applyLayoutMode(layoutMode === "split" ? "table" : "split");
 });
 
-document.getElementById("btn-refresh").addEventListener("click", () => {
+function refreshMonitor() {
   void refreshAllQuotes(true);
-  void ensureSelectedTrendLoaded(true);
-});
+  ensureSelectedTrendLoaded(true);
+}
+
+document.getElementById("btn-refresh").addEventListener("click", refreshMonitor);
 
 watchlistScroll.addEventListener("click", (event) => {
   const actionBtn = event.target.closest("[data-action]");
@@ -1218,7 +1136,7 @@ watchlistScroll.addEventListener("click", (event) => {
     tickFlashById.clear();
     void savePrefs();
     renderWatchlist();
-    void ensureSelectedTrendLoaded();
+    ensureSelectedTrendLoaded();
   }
 });
 
@@ -1227,12 +1145,12 @@ detailPane.addEventListener("click", (event) => {
   if (rangeBtn) {
     chartRange = rangeBtn.dataset.range;
     renderDetailPane();
-    void ensureSelectedTrendLoaded();
+    ensureSelectedTrendLoaded();
     return;
   }
 
   const act = event.target.closest("[data-detail-action]");
-  if (!act || !selectedId) return;
+  if (!act || !visibleSelection()) return;
   const kind = act.dataset.detailAction;
   if (kind === "pin") togglePinStock(selectedId);
   else if (kind === "copy") void copySelectedQuote();
@@ -1307,11 +1225,11 @@ document.getElementById("btn-add-starter").addEventListener("click", () => {
     }
   }
   selectedId = watchlist[0]?.id || "";
+  renderMarketCounts();
   void saveWatchlist();
   void savePrefs();
   renderWatchlist();
-  void refreshAllQuotes(true);
-  void ensureSelectedTrendLoaded(true);
+  refreshMonitor();
   void tao.ui.toast("已导入 A股 / 港股 / 美股 / 加密 示例监控组合");
 });
 
@@ -1350,14 +1268,9 @@ window.addEventListener("keydown", (event) => {
       event.preventDefault();
       const picked = searchResults[searchActiveIndex];
       if (event.metaKey || event.ctrlKey) {
-        if (watchlist.some((s) => s.id === picked.id)) {
-          removeStockFromWatchlist(picked.id);
-        } else {
-          addStockToWatchlist(picked, { select: true });
-        }
-        renderSearchPopover();
+        toggleWatched(picked);
       } else {
-        addStockToWatchlist(picked, { select: true });
+        addStockToWatchlist(picked);
         searchInput.value = "";
         setSearchOpen(false);
         searchInput.blur();
@@ -1384,8 +1297,7 @@ window.addEventListener("keydown", (event) => {
 
   if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "r") {
     event.preventDefault();
-    void refreshAllQuotes(true);
-    void ensureSelectedTrendLoaded(true);
+    refreshMonitor();
     return;
   }
 
@@ -1393,7 +1305,7 @@ window.addEventListener("keydown", (event) => {
 
   if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "c") {
     const selection = window.getSelection()?.toString();
-    if (!selection && selectedId) {
+    if (!selection && visibleSelection()) {
       event.preventDefault();
       void copySelectedQuote();
       return;
@@ -1405,7 +1317,7 @@ window.addEventListener("keydown", (event) => {
     const order = ["ALL", "CN", "HK", "US", "CRYPTO"];
     const step = event.shiftKey ? -1 : 1;
     const next = order[(order.indexOf(marketFilter) + step + order.length) % order.length];
-    setMarketFilter(next);
+    showMarket(next);
     return;
   }
 
@@ -1424,27 +1336,17 @@ window.addEventListener("keydown", (event) => {
     renderWatchlist();
     const rowEl = watchlistScroll.querySelector(".stock-row.is-selected");
     rowEl?.scrollIntoView({ block: "nearest" });
-    void ensureSelectedTrendLoaded();
+    ensureSelectedTrendLoaded();
     return;
   }
 
-  if ((event.key === "Backspace" || event.key === "Delete") && selectedId) {
+  if ((event.key === "Backspace" || event.key === "Delete") && visibleSelection()) {
     event.preventDefault();
     removeStockFromWatchlist(selectedId);
   }
 });
 
 // ---------- Bootstrap ----------
-function startPolling() {
-  clearInterval(pollTimer);
-  pollTimer = setInterval(() => {
-    if (!document.hidden) {
-      void refreshAllQuotes(false);
-    }
-  }, POLL_INTERVAL_MS);
-}
-
-renderIndices();
 renderQuickPicks();
 
 void (async () => {
@@ -1452,20 +1354,19 @@ void (async () => {
   await restoreState();
 
   renderIndices();
+  renderMarketCounts();
   renderWatchlist();
 
   if (ctx.initialQuery && ctx.initialQuery.trim()) {
     searchInput.value = ctx.initialQuery.trim();
-    searchInput.focus();
-    setSearchOpen(true);
-    triggerSearch();
+    focusSearch();
   } else if (watchlist.length === 0) {
     searchInput.focus();
   }
 
-  void refreshAllQuotes(false);
-  if (selectedId) {
-    void ensureSelectedTrendLoaded(true);
-  }
-  startPolling();
+  void refreshAllQuotes();
+  ensureSelectedTrendLoaded();
+  setInterval(() => {
+    if (!document.hidden) void refreshAllQuotes();
+  }, POLL_INTERVAL_MS);
 })();

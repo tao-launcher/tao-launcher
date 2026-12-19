@@ -11,7 +11,7 @@ const MAX_PLUGIN_ASSET_BYTES: u64 = 20 * 1024 * 1024;
 
 const HTML_CSP: &str = concat!(
     "default-src 'none'; ",
-    "script-src 'self' taoplugin: 'unsafe-inline'; ",
+    "script-src 'self' taoplugin:; ",
     "style-src 'self' taoplugin: 'unsafe-inline'; ",
     "img-src 'self' taoplugin: data: blob:; ",
     "font-src 'self' taoplugin: data:; ",
@@ -21,6 +21,7 @@ const HTML_CSP: &str = concat!(
     "base-uri 'self' taoplugin:; ",
     "form-action 'none'",
 );
+const SVG_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
 
 pub fn handle_request<R: Runtime>(
     ctx: UriSchemeContext<'_, R>,
@@ -85,6 +86,8 @@ fn serve_from_registry(
 
     if mime.starts_with("text/html") {
         builder = builder.header("Content-Security-Policy", HTML_CSP);
+    } else if mime.starts_with("image/svg+xml") {
+        builder = builder.header("Content-Security-Policy", SVG_CSP);
     }
 
     builder.body(body).unwrap_or_else(|_| {
@@ -170,13 +173,11 @@ fn empty_response(status: StatusCode) -> Response<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tao_core::now_secs;
 
     #[test]
     fn serves_allowed_assets_with_csp_and_blocks_disallowed_paths() {
-        let root =
-            std::env::temp_dir().join(format!("tao-proto-{}-{}", std::process::id(), now_secs()));
-        let dir = root.join("demo");
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("demo");
         std::fs::create_dir_all(dir.join("assets")).unwrap();
         std::fs::write(
             dir.join("plugin.json"),
@@ -185,9 +186,10 @@ mod tests {
         .unwrap();
         std::fs::write(dir.join("index.html"), "<h1>Hello</h1>").unwrap();
         std::fs::write(dir.join("assets/app.js"), "export default 1;").unwrap();
+        std::fs::write(dir.join("icon.svg"), "<svg></svg>").unwrap();
         std::fs::write(dir.join("private.db"), "secret").unwrap();
 
-        let registry = PluginRegistry::load(&root);
+        let registry = PluginRegistry::load(root.path());
 
         let html_res = serve_from_registry(
             &registry,
@@ -195,8 +197,22 @@ mod tests {
             false,
         );
         assert_eq!(html_res.status(), StatusCode::OK);
-        assert!(html_res.headers().contains_key("Content-Security-Policy"));
+        let html_csp = html_res
+            .headers()
+            .get("Content-Security-Policy")
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default();
+        assert!(html_csp.contains("script-src 'self' taoplugin:;"));
+        assert!(!html_csp.contains("script-src 'self' taoplugin: 'unsafe-inline'"));
         assert_eq!(html_res.body(), b"<h1>Hello</h1>");
+
+        let svg_res = serve_from_registry(
+            &registry,
+            "taoplugin://localhost/com.tao.demo/icon.svg",
+            false,
+        );
+        assert_eq!(svg_res.status(), StatusCode::OK);
+        assert!(svg_res.headers().contains_key("Content-Security-Policy"));
 
         let js_res = serve_from_registry(
             &registry,
@@ -218,7 +234,5 @@ mod tests {
             false,
         );
         assert_eq!(traversal_res.status(), StatusCode::BAD_REQUEST);
-
-        let _ = std::fs::remove_dir_all(root);
     }
 }

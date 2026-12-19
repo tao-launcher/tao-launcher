@@ -101,6 +101,9 @@ function installBrowserBindings() {
         return;
     applyTheme(detectFallbackTheme());
     window.addEventListener("message", (event) => {
+        if (event.source !== window.parent || activePort !== null) {
+            return;
+        }
         const data = event.data;
         if (!data || data.type !== "tao:init" || !event.ports || !event.ports[0]) {
             return;

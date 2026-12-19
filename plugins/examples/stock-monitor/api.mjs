@@ -120,6 +120,8 @@ export const BILINGUAL_CATALOG = [
   { id: "crypto_ARB", market: "CRYPTO", exchange: "加密", code: "ARB", symbol: "ARB/USDT", binancePair: "ARBUSDT", cgId: "arbitrum", name: "Arbitrum", enName: "Arbitrum", pinyin: "arb" },
   { id: "crypto_OP", market: "CRYPTO", exchange: "加密", code: "OP", symbol: "OP/USDT", binancePair: "OPUSDT", cgId: "optimism", name: "Optimism", enName: "Optimism", pinyin: "op" },
   { id: "crypto_AAVE", market: "CRYPTO", exchange: "加密", code: "AAVE", symbol: "AAVE/USDT", binancePair: "AAVEUSDT", cgId: "aave", name: "Aave", enName: "Aave", pinyin: "aave" },
+  { id: "crypto_USDT", market: "CRYPTO", exchange: "加密", code: "USDT", symbol: "USDT/USD", binancePair: "", cgId: "tether", name: "泰达币", enName: "Tether", pinyin: "tdb" },
+  { id: "crypto_BUSD", market: "CRYPTO", exchange: "加密", code: "BUSD", symbol: "BUSD/USD", binancePair: "", cgId: "binance-usd", name: "币安美元", enName: "Binance USD", pinyin: "bamy" },
 ];
 
 export const QUICK_PICK_IDS = [
@@ -135,12 +137,12 @@ export const QUICK_PICK_IDS = [
 ];
 
 const CATALOG_BY_ID = new Map(BILINGUAL_CATALOG.map((item) => [item.id, item]));
-const CRYPTO_BY_CODE = new Map(
-  BILINGUAL_CATALOG.filter((item) => item.market === "CRYPTO").map((item) => [
-    item.code,
-    item,
-  ]),
-);
+// An explicit empty pair uses the USD feed only. Older watchlist entries
+// may not contain this field, so fall back to the catalog before deriving it.
+function binancePairFor(stock) {
+  const pair = stock.binancePair ?? CATALOG_BY_ID.get(stock.id)?.binancePair;
+  return (pair ?? (stock.code ? stock.code + "USDT" : "")).toUpperCase();
+}
 
 // Session cache for coins discovered not to have a Binance USDT spot pair
 const unsupportedBinancePairs = new Set();
@@ -216,24 +218,20 @@ export function normalizeSearchInput(raw) {
   const trimmed = String(raw ?? "").trim();
   if (!trimmed) return { keyword: "", hintedMarket: null };
 
-  // Crypto pair notation: `BTC/USDT`, `btc-usdt`, `ETH/USD`, `sol.crypto`
-  const cryptoPair = /^([a-z0-9]{2,10})(?:[-/]usdt?|[-/]busd|\.crypto)$/i.exec(
-    trimmed,
-  );
-  if (cryptoPair) {
-    return {
-      keyword: cryptoPair[1].toUpperCase(),
-      hintedMarket: "CRYPTO",
-    };
-  }
+  // Parse explicit pairs before treating a dollar prefix as a US cashtag.
+  const cashtag = trimmed.startsWith("$");
+  const symbol = (cashtag ? trimmed.slice(1) : trimmed).trim().toUpperCase();
+  const pair = /^([A-Z0-9]{2,10})(?:[-/](?:USDT?|BUSD)|\.CRYPTO)$/.exec(symbol);
+  if (pair) return { keyword: pair[1], hintedMarket: "CRYPTO" };
 
-  // `$AAPL` / `$BTC` — could be either US cashtag or Crypto cashtag
-  if (trimmed.startsWith("$") && trimmed.length > 1) {
-    const sym = trimmed.slice(1).trim().toUpperCase();
-    const isKnownCrypto = CRYPTO_BY_CODE.has(sym);
+  const compact = /^([A-Z]{2,10})USDT?$/.exec(symbol);
+  if (compact && (cashtag || CATALOG_BY_ID.has("crypto_" + compact[1]))) {
+    return { keyword: compact[1], hintedMarket: "CRYPTO" };
+  }
+  if (cashtag && symbol) {
     return {
-      keyword: sym,
-      hintedMarket: isKnownCrypto ? "CRYPTO" : "US",
+      keyword: symbol,
+      hintedMarket: CATALOG_BY_ID.has("crypto_" + symbol) ? "CRYPTO" : "US",
     };
   }
 
@@ -403,7 +401,7 @@ export function parseCoinGeckoSearch(payload) {
       market: "CRYPTO",
       exchange: "加密",
       code,
-      symbol: `${code}/USDT`,
+      symbol: preset?.symbol ?? `${code}/USDT`,
       binancePair: preset?.binancePair ?? `${code}USDT`,
       cgId: String(coin.id).trim(),
       secid: "",
@@ -502,16 +500,22 @@ export function parseTencentSmartbox(body) {
 }
 
 export function searchLocalCatalog(query, scope = "ALL") {
+  return catalogSearch(query, scope).localMatches;
+}
+
+function catalogSearch(query, scope) {
   const { keyword, hintedMarket } = normalizeSearchInput(query);
   const effectiveScope = scope !== "ALL" ? scope : hintedMarket || "ALL";
   const needle = keyword.toLowerCase();
 
-  return BILINGUAL_CATALOG.filter((item) => {
+  const localMatches = BILINGUAL_CATALOG.filter((item) => {
     if (effectiveScope !== "ALL" && item.market !== effectiveScope) return false;
     if (!needle) return true;
     return (
       item.code.toLowerCase().includes(needle) ||
-      item.symbol.toLowerCase().includes(needle) ||
+      // Quote currencies alone should not match every trading pair.
+      ((item.market !== "CRYPTO" || needle.includes("/")) &&
+        item.symbol.toLowerCase().includes(needle)) ||
       item.name.toLowerCase().includes(needle) ||
       item.enName.toLowerCase().includes(needle) ||
       item.pinyin.toLowerCase().includes(needle)
@@ -520,6 +524,7 @@ export function searchLocalCatalog(query, scope = "ALL") {
     ...item,
     currency: currencyForMarket(item.market),
   }));
+  return { keyword, effectiveScope, localMatches };
 }
 
 async function searchRemoteEquities(httpFetch, keyword, localMatches, effectiveScope) {
@@ -636,10 +641,7 @@ async function searchRemoteCrypto(httpFetch, keyword, localMatches) {
  * Search stocks & cryptocurrencies across A股, 港股, 美股, 加密 by CN/EN name, code, or pinyin.
  */
 export async function searchStocks(httpFetch, rawQuery, scope = "ALL") {
-  const { keyword, hintedMarket } = normalizeSearchInput(rawQuery);
-  const effectiveScope = scope !== "ALL" ? scope : hintedMarket || "ALL";
-
-  const localMatches = searchLocalCatalog(rawQuery, scope);
+  const { keyword, effectiveScope, localMatches } = catalogSearch(rawQuery, scope);
   if (!keyword) {
     return localMatches.slice(0, 14);
   }
@@ -649,7 +651,7 @@ export async function searchStocks(httpFetch, rawQuery, scope = "ALL") {
     merged.set(item.id, item);
   }
 
-  const wantEquities = effectiveScope === "ALL" || effectiveScope !== "CRYPTO";
+  const wantEquities = effectiveScope !== "CRYPTO";
   // Skip CoinGecko when user typed a 6-digit pure A-share number in ALL mode
   const wantCrypto =
     effectiveScope === "CRYPTO" ||
@@ -695,6 +697,8 @@ function scoreSearchMatch(item, needle) {
   return 60;
 }
 
+const marketClocks = new Map();
+
 /**
  * Compute exchange trading session status (`24H 交易` for CRYPTO; real exchange
  * timezones `Asia/Shanghai` for CN/HK and `America/New_York` for US).
@@ -705,16 +709,17 @@ export function getMarketTradingStatus(market, now = new Date()) {
   }
   try {
     const tz = market === "US" ? "America/New_York" : "Asia/Shanghai";
-    const parts = new Intl.DateTimeFormat("en-US", {
-      timeZone: tz,
-      weekday: "short",
-      hour: "2-digit",
-      minute: "2-digit",
-      hour12: false,
-    }).formatToParts(now);
-
+    if (!marketClocks.has(tz)) {
+      marketClocks.set(tz, new Intl.DateTimeFormat("en-US", {
+        timeZone: tz,
+        weekday: "short",
+        hour: "2-digit",
+        minute: "2-digit",
+        hour12: false,
+      }));
+    }
     const map = {};
-    for (const p of parts) map[p.type] = p.value;
+    for (const p of marketClocks.get(tz).formatToParts(now)) map[p.type] = p.value;
     const weekday = map.weekday;
     if (weekday === "Sat" || weekday === "Sun") {
       return { label: "周末休市", kind: "closed" };
@@ -1015,9 +1020,7 @@ async function fetchCryptoQuotesBatch(httpFetch, cryptoTargets, quotes) {
 
   const pairToItems = new Map();
   for (const item of cryptoTargets) {
-    const pair = (
-      item.binancePair || (item.code ? `${item.code.toUpperCase()}USDT` : "")
-    ).toUpperCase();
+    const pair = binancePairFor(item);
     if (!pair || unsupportedBinancePairs.has(pair)) continue;
     if (!pairToItems.has(pair)) pairToItems.set(pair, []);
     pairToItems.get(pair).push(item);
@@ -1166,16 +1169,14 @@ export function parseCoinGeckoMarketChart(payload, range = "1D") {
     const dd = String(d.getDate()).padStart(2, "0");
     const hh = String(d.getHours()).padStart(2, "0");
     const mi = String(d.getMinutes()).padStart(2, "0");
-    const label = range === "1D" ? `${hh}:${mi}` : `${mm}-${dd}`;
+    const label = range === "1D" ? hh + ":" + mi : mm + "-" + dd + " " + hh + ":" + mi;
     points.push({ label, price });
   }
   return points.length >= 2 ? { points, prevClose: points[0].price } : null;
 }
 
 async function fetchCryptoTrend(httpFetch, stock, range) {
-  const pair = (
-    stock.binancePair || (stock.code ? `${stock.code.toUpperCase()}USDT` : "")
-  ).toUpperCase();
+  const pair = binancePairFor(stock);
 
   if (pair && !unsupportedBinancePairs.has(pair)) {
     try {
@@ -1272,8 +1273,10 @@ export async function fetchStockTrend(httpFetch, stock, range = "1D") {
       }
     }
 
+    // Daily candles cannot substitute for a one-day or five-day intraday series.
+    if (range !== "1M") return null;
     try {
-      const count = range === "5D" ? 7 : 25;
+      const count = 25;
       const url =
         `https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=` +
         `${encodeURIComponent(stock.tencentCode)},day,,,${count},qfq`;

@@ -2,11 +2,9 @@ mod app_cache;
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use rusqlite::{Connection, params};
-#[cfg(test)]
-use tao_core::now_secs;
 
 pub const SETTING_APP_JSON: &str = "app_settings_json";
 pub const SETTING_REGISTRY_URL: &str = "plugin_registry_url";
@@ -17,7 +15,7 @@ const SECS_PER_DAY: i64 = 24 * 60 * 60;
 #[derive(Debug, Clone)]
 pub struct ClipItem {
     pub id: i64,
-    pub text: String,
+    pub text: Arc<str>,
     pub created_at: i64,
 }
 
@@ -59,7 +57,7 @@ impl ClipLimits {
         }
         db.execute(
             "DELETE FROM clipboard_items WHERE id NOT IN (
-               SELECT id FROM clipboard_items ORDER BY id DESC LIMIT ?1
+               SELECT id FROM clipboard_items ORDER BY copy_seq DESC, id DESC LIMIT ?1
              )",
             [self.max_items as i64],
         )?;
@@ -86,6 +84,7 @@ impl StorageDb {
         connection.execute_batch(
             "PRAGMA journal_mode = WAL;
              PRAGMA synchronous = NORMAL;
+             PRAGMA busy_timeout = 5000;
              CREATE TABLE IF NOT EXISTS app_usage (
                entry_id TEXT PRIMARY KEY,
                uses INTEGER NOT NULL DEFAULT 0,
@@ -121,44 +120,52 @@ impl StorageDb {
              );",
         )?;
 
+        Self::migrate_clipboard(&connection)?;
         Ok(Self {
             connection: Mutex::new(connection),
         })
     }
 
-    pub fn load_app_usage(&self) -> HashMap<String, (u32, i64)> {
-        let Ok(connection) = self.connection.lock() else {
-            return HashMap::new();
-        };
-        let Ok(mut statement) =
-            connection.prepare("SELECT entry_id, uses, last_used_at FROM app_usage")
-        else {
-            return HashMap::new();
-        };
-        let Ok(rows) = statement.query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                (row.get::<_, i64>(1)?.max(0) as u32, row.get::<_, i64>(2)?),
-            ))
-        }) else {
-            return HashMap::new();
-        };
-
-        rows.flatten().collect()
+    fn migrate_clipboard(connection: &Connection) -> rusqlite::Result<()> {
+        // Older databases use descending IDs for recency. A shared initial
+        // sequence preserves that order until each row is copied again.
+        if !connection.column_exists(None, "clipboard_items", "copy_seq")? {
+            connection.execute_batch(
+                "ALTER TABLE clipboard_items ADD COLUMN copy_seq INTEGER NOT NULL DEFAULT 0;",
+            )?;
+        }
+        connection.execute_batch(
+            "CREATE INDEX IF NOT EXISTS idx_clipboard_recency ON clipboard_items(copy_seq DESC, id DESC);",
+        )
     }
 
-    pub fn record_app_usage(&self, entry_id: &str, uses: u32, last_used_at: i64) {
-        let Ok(connection) = self.connection.lock() else {
-            return;
-        };
-        let _ = connection.execute(
-            "INSERT INTO app_usage(entry_id, uses, last_used_at)
-             VALUES (?1, ?2, ?3)
-             ON CONFLICT(entry_id) DO UPDATE SET
-               uses = excluded.uses,
-               last_used_at = excluded.last_used_at",
-            params![entry_id, i64::from(uses), last_used_at],
-        );
+    pub fn load_app_usage(&self) -> Result<HashMap<String, (u32, i64)>, String> {
+        let connection = self.connection.lock().map_err(|_| "数据库不可用")?;
+        let mut statement = connection
+            .prepare("SELECT entry_id, uses, last_used_at FROM app_usage")
+            .map_err(|e| e.to_string())?;
+        statement
+            .query_map([], |row| Ok((row.get(0)?, (row.get(1)?, row.get(2)?))))
+            .and_then(|rows| rows.collect())
+            .map_err(|e| e.to_string())
+    }
+
+    /// Publish only a count confirmed by SQLite. A failed write leaves the
+    /// displayed count unchanged, including across the next index rebuild.
+    pub fn record_app_usage(&self, entry_id: &str, last_used_at: i64) -> Result<u32, String> {
+        self.connection
+            .lock()
+            .map_err(|_| "数据库不可用")?
+            .query_row(
+                "INSERT INTO app_usage(entry_id, uses, last_used_at) VALUES (?1, 1, ?2)
+                 ON CONFLICT(entry_id) DO UPDATE SET
+                   uses = MIN(app_usage.uses + 1, ?3),
+                   last_used_at = excluded.last_used_at
+                 RETURNING uses",
+                params![entry_id, last_used_at, u32::MAX],
+                |row| row.get(0),
+            )
+            .map_err(|error| error.to_string())
     }
 
     fn transaction<T>(
@@ -175,13 +182,14 @@ impl StorageDb {
     pub fn load_clipboard(&self, limits: ClipLimits) -> Result<Vec<ClipItem>, String> {
         self.transaction(|tx| {
             limits.prune(tx)?;
-            let mut statement =
-                tx.prepare("SELECT id, text, created_at FROM clipboard_items ORDER BY id DESC")?;
+            let mut statement = tx.prepare(
+                "SELECT id, text, created_at FROM clipboard_items ORDER BY copy_seq DESC, id DESC",
+            )?;
             statement
                 .query_map([], |row| {
                     Ok(ClipItem {
                         id: row.get(0)?,
-                        text: row.get(1)?,
+                        text: row.get::<_, String>(1)?.into(),
                         created_at: row.get(2)?,
                     })
                 })?
@@ -198,28 +206,50 @@ impl StorageDb {
         now: i64,
         limits: ClipLimits,
     ) -> Result<(), String> {
-        let incoming = incoming.filter(|text| {
-            !items
-                .first()
-                .is_some_and(|item| limits.keeps(item) && item.text == *text)
-        });
+        let mut incoming = incoming.filter(|text| !text.is_empty());
+        let mut matches = Vec::new();
+        if let Some(text) = incoming.as_deref() {
+            for (index, item) in items.iter().enumerate() {
+                if item.text.as_ref() == text {
+                    matches.push(index);
+                }
+            }
+            // A same-second repeat is idle unless legacy duplicates need removal.
+            if matches == [0] && items[0].created_at == now {
+                incoming = None;
+            }
+        }
         if incoming.is_none()
             && items.len() <= limits.max_items
-            && !items.iter().any(|item| !limits.keeps(item))
+            && items.iter().all(|item| limits.keeps(item))
         {
             return Ok(());
         }
         let added = self.transaction(|tx| {
             let added = if let Some(text) = incoming {
-                tx.execute(
-                    "INSERT INTO clipboard_items(text, created_at) VALUES (?1, ?2)",
-                    params![text, now],
+                // The panel may still reference the original ID. Update only
+                // recency, including when two copies occur in the same second.
+                let seq: i64 = tx.query_row(
+                    "SELECT COALESCE(MAX(copy_seq), 0) + 1 FROM clipboard_items", [], |row| row.get(0)
                 )?;
-                Some(ClipItem {
-                    id: tx.last_insert_rowid(),
-                    text,
-                    created_at: now,
-                })
+                let (id, text) = if let Some((&first, duplicates)) = matches.split_first() {
+                    let existing = &items[first];
+                    tx.execute(
+                        "UPDATE clipboard_items SET created_at = ?1, copy_seq = ?2 WHERE id = ?3",
+                        params![now, seq, existing.id],
+                    )?;
+                    for &index in duplicates {
+                        tx.execute("DELETE FROM clipboard_items WHERE id = ?1", [items[index].id])?;
+                    }
+                    (existing.id, existing.text.clone())
+                } else {
+                    tx.execute(
+                        "INSERT INTO clipboard_items(text, created_at, copy_seq) VALUES (?1, ?2, ?3)",
+                        params![text, now, seq],
+                    )?;
+                    (tx.last_insert_rowid(), text.into())
+                };
+                Some(ClipItem { id, text, created_at: now })
             } else {
                 None
             };
@@ -228,6 +258,9 @@ impl StorageDb {
         })?;
 
         if let Some(item) = added {
+            for index in matches.into_iter().rev() {
+                items.remove(index);
+            }
             items.insert(0, item);
         }
         limits.apply(items);
@@ -392,6 +425,109 @@ mod tests {
     use super::*;
 
     #[test]
+    fn recopy_keeps_legacy_ids_through_reordering_and_pruning() {
+        let connection = Connection::open_in_memory().unwrap();
+        connection.execute_batch(
+            "CREATE TABLE clipboard_items (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL, created_at INTEGER NOT NULL);
+             INSERT INTO clipboard_items(text, created_at) VALUES ('A', 1), ('B', 1);"
+        ).unwrap();
+        StorageDb::migrate_clipboard(&connection).unwrap();
+        StorageDb::migrate_clipboard(&connection).unwrap();
+        let db = StorageDb {
+            connection: Mutex::new(connection),
+        };
+        let limits = ClipLimits::at(1, 0, 500);
+        let mut items = db.load_clipboard(limits).unwrap();
+        assert_eq!(items[0].text.as_ref(), "B");
+        let visible_id = items[1].id;
+        for _ in 0..2 {
+            db.update_clipboard(&mut items, Some("A".into()), 1, limits)
+                .unwrap();
+            assert_eq!(items[0].id, visible_id);
+            assert_eq!(db.load_clipboard(limits).unwrap()[0].id, visible_id);
+        }
+        db.update_clipboard(&mut items, None, 1, ClipLimits::at(1, 0, 1))
+            .unwrap();
+        let persisted = db.load_clipboard(limits).unwrap();
+        assert_eq!(persisted.len(), 1);
+        assert_eq!(persisted[0].id, visible_id);
+    }
+
+    #[test]
+    fn recopy_removes_legacy_duplicates_only_after_commit() {
+        let db = StorageDb::open(Path::new(":memory:")).unwrap();
+        let limits = ClipLimits::at(100, 0, 500);
+        db.connection.lock().unwrap().execute_batch(
+            "INSERT INTO clipboard_items(text, created_at) VALUES ('A', 1), ('B', 2), ('A', 100);
+             CREATE TRIGGER fail_delete BEFORE DELETE ON clipboard_items
+             BEGIN SELECT RAISE(ABORT, 'simulated write failure'); END;",
+        ).unwrap();
+        let mut items = db.load_clipboard(limits).unwrap();
+        let first = items[0].clone();
+        assert!(
+            db.update_clipboard(&mut items, Some("A".into()), 100, limits)
+                .is_err()
+        );
+        assert_eq!(items.len(), 3);
+        db.connection
+            .lock()
+            .unwrap()
+            .execute_batch("DROP TRIGGER fail_delete")
+            .unwrap();
+        db.update_clipboard(&mut items, Some("A".into()), 100, limits)
+            .unwrap();
+        assert!(Arc::ptr_eq(&items[0].text, &first.text));
+        for history in [items, db.load_clipboard(limits).unwrap()] {
+            assert_eq!(history.len(), 2);
+            assert_eq!(history[0].id, first.id);
+            assert_eq!(history[1].text.as_ref(), "B");
+        }
+    }
+
+    #[test]
+    fn immediate_recopies_skip_writes_but_a_new_timestamp_is_persisted() {
+        let db = StorageDb::open(Path::new(":memory:")).unwrap();
+        let limits = ClipLimits::at(100, 0, 500);
+        let mut items = vec![];
+        let changes = || db.connection.lock().unwrap().total_changes();
+        db.update_clipboard(&mut items, Some("A".into()), 100, limits)
+            .unwrap();
+        let first = changes();
+        db.update_clipboard(&mut items, Some("A".into()), 100, limits)
+            .unwrap();
+        assert_eq!(changes(), first);
+        db.update_clipboard(&mut items, Some("A".into()), 101, limits)
+            .unwrap();
+        assert_eq!(db.load_clipboard(limits).unwrap()[0].created_at, 101);
+    }
+
+    #[test]
+    fn failed_usage_write_does_not_publish_a_phantom_launch() {
+        let db = StorageDb::open(Path::new(":memory:")).unwrap();
+        let usage = crate::state::AppUsage::default();
+        let apps = std::sync::RwLock::new(tao_search::AppIndex::from_entries(vec![
+            tao_search::AppEntry::new(
+                "id".into(),
+                "App".into(),
+                "App.app".into(),
+                None,
+                vec![],
+                None,
+            ),
+        ]));
+        usage.record(&apps, &db, "id").unwrap();
+        db.connection
+            .lock()
+            .unwrap()
+            .execute_batch("PRAGMA query_only = ON")
+            .unwrap();
+        assert!(usage.record(&apps, &db, "id").is_err());
+        assert_eq!(apps.read().unwrap().get("id").unwrap().uses, 1);
+        assert_eq!(db.load_app_usage().unwrap()["id"].0, 1);
+    }
+
+    #[test]
     fn failing_prune_rolls_back_settings_and_registry_together() {
         let db = StorageDb::open(Path::new(":memory:")).unwrap();
         db.save_settings("before", Some("old"), None).unwrap();
@@ -441,7 +577,7 @@ mod tests {
                 assert_eq!(items.len(), 2);
             }
             if time == 8 * day {
-                assert_eq!(items.last().unwrap().text, "boundary");
+                assert_eq!(items.last().unwrap().text.as_ref(), "boundary");
             }
         }
         assert!(items.is_empty());
@@ -449,16 +585,21 @@ mod tests {
 
     #[test]
     fn persists_usage_clipboard_dedup_and_plugin_storage() {
-        let db_path = std::env::temp_dir().join(format!(
-            "tao-db-test-{}-{}.sqlite3",
-            std::process::id(),
-            now_secs()
-        ));
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("tao.sqlite3");
         let db = StorageDb::open(&db_path).expect("db should open");
 
-        db.record_app_usage("com.apple.Safari", 3, 1_700_000_000);
+        for count in 1..=3 {
+            assert_eq!(
+                db.record_app_usage("com.apple.Safari", 1_700_000_000)
+                    .unwrap(),
+                count
+            );
+        }
+        drop(db);
+        let db = StorageDb::open(&db_path).unwrap();
         assert_eq!(
-            db.load_app_usage().get("com.apple.Safari"),
+            db.load_app_usage().unwrap().get("com.apple.Safari"),
             Some(&(3, 1_700_000_000))
         );
 
@@ -469,7 +610,7 @@ mod tests {
                 .unwrap();
         }
         assert_eq!(clips.len(), 2);
-        assert_eq!(clips[0].text, "world");
+        assert_eq!(clips[0].text.as_ref(), "world");
         let one = ClipLimits::at(100, 30, 1);
         db.update_clipboard(&mut clips, None, 100, one).unwrap();
         assert_eq!(clips.len(), 1);
@@ -482,7 +623,29 @@ mod tests {
         assert_eq!(clips.len(), 1);
 
         assert!(db.clear_app_usage().is_ok());
-        assert!(db.load_app_usage().is_empty());
+        assert!(db.load_app_usage().unwrap().is_empty());
+
+        // Re-copying an older entry moves it to the top without duplicates.
+        db.clear_clipboard().unwrap();
+        let mut recopy = vec![];
+        db.update_clipboard(&mut recopy, Some("alpha".into()), 100, limits)
+            .unwrap();
+        db.update_clipboard(&mut recopy, Some("beta".into()), 101, limits)
+            .unwrap();
+        db.update_clipboard(&mut recopy, Some("alpha".into()), 102, limits)
+            .unwrap();
+        assert_eq!(recopy.len(), 2);
+        assert_eq!(recopy[0].text.as_ref(), "alpha");
+        assert_eq!(recopy[0].created_at, 102);
+        assert_eq!(recopy[1].text.as_ref(), "beta");
+        let persisted_texts: Vec<_> = db
+            .load_clipboard(limits)
+            .unwrap()
+            .into_iter()
+            .map(|item| item.text.to_string())
+            .collect();
+        assert_eq!(persisted_texts, vec!["alpha", "beta"]);
+        db.clear_clipboard().unwrap();
 
         assert!(db.plugin_set("com.tao.json", "draft", "{}").is_ok());
         assert!(db.plugin_set("com.tao.json", "indent", "2").is_ok());
@@ -506,8 +669,5 @@ mod tests {
         );
         assert!(db.save_settings("{}", Some(""), None).is_ok());
         assert!(db.setting_get("plugin_registry_url").is_none());
-
-        drop(db);
-        let _ = std::fs::remove_file(db_path);
     }
 }

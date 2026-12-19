@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readFileSync } from "node:fs";
 import {
   downsampleSeries,
   fetchBatchQuotes,
@@ -405,4 +406,44 @@ test("supports cryptocurrency search, Binance + CoinGecko quote failover, and 24
   );
   assert.equal(cryptoTrend?.prevClose, 101500);
   assert.equal(cryptoTrend?.points.length, 2);
+});
+
+test("interprets the same ticker inputs as the launcher", () => {
+  const cases = JSON.parse(readFileSync(new URL("./stockQueries.json", import.meta.url), "utf8"));
+  for (const [input, keyword, hintedMarket] of cases) {
+    assert.deepEqual(normalizeSearchInput(input), { keyword, hintedMarket }, input);
+  }
+});
+
+test("daily candles never substitute for intraday or five-day trends", async () => {
+  const stock = { market: "US", secid: "105.ABC", tencentCode: "usABC" };
+  const urls = [];
+  const fetch = async (url) => {
+    urls.push(url);
+    if (url.includes("eastmoney.com")) return { ok: false };
+    const day = [["2026-12-10", 5, 6], ["2026-12-11", 7, 9]];
+    return { ok: true, json: () => ({ data: { usABC: { day } } }) };
+  };
+  for (const range of ["1D", "5D"]) {
+    assert.equal(await fetchStockTrend(fetch, stock, range), null);
+  }
+  assert.ok(!urls.some((url) => url.includes("fqkline")));
+  assert.equal((await fetchStockTrend(fetch, stock, "1M")).points.length, 2);
+});
+
+test("stablecoin cashtags use USD quotes and stay out of equity searches", async () => {
+  const urls = [];
+  const fetch = async (url) => {
+    urls.push(new URL(url));
+    return { ok: false };
+  };
+  for (const code of ["USDT", "BUSD"]) {
+    const [stock] = await searchStocks(fetch, "$" + code);
+    assert.equal(stock.id, "crypto_" + code);
+    assert.equal(stock.symbol, code + "/USD");
+    await fetchBatchQuotes(fetch, [stock], false);
+    await fetchStockTrend(fetch, stock, "1D");
+    assert.ok(urls.some((url) => url.searchParams.get("ids") === stock.cgId));
+  }
+  assert.ok(urls.every((url) => url.hostname === "api.coingecko.com"));
 });

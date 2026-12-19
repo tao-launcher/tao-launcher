@@ -1,13 +1,16 @@
 mod app_icons;
 mod commands;
 mod db;
+mod http;
 mod panel;
 mod plugin_archive;
 mod plugin_broker;
 mod plugin_protocol;
 mod plugin_store;
 mod settings;
+mod shortcuts;
 mod state;
+mod tasks;
 mod tray;
 
 use std::collections::HashSet;
@@ -16,15 +19,16 @@ use std::sync::{Mutex, RwLock};
 
 use tao_plugin_host::{PLUGIN_PROTOCOL_SCHEME, PluginRegistry};
 use tao_search::AppIndex;
-use tauri::{Emitter, Manager, WindowEvent};
+use tauri::{Manager, WindowEvent};
 use tauri_plugin_global_shortcut::ShortcutState;
 
 use crate::db::StorageDb;
 use crate::panel::{
-    configure_panel, hide_panel_with_focus_policy, remember_panel_position, should_hide_on_blur,
-    show_panel, toggle_panel,
+    PanelTarget, configure_panel, hide_panel_with_focus_policy, remember_panel_position,
+    should_hide_on_blur, show_panel, toggle_panel,
 };
-use crate::settings::{ActiveShortcuts, AppSettings, apply_initial_shortcuts, sync_app_icon};
+use crate::settings::{AppSettings, sync_app_icon};
+use crate::shortcuts::{ActiveShortcuts, apply_initial_shortcuts};
 use crate::state::{AppState, ClipboardHistory, FocusState, PanelState};
 use crate::tray::{build_tray, start_background_workers};
 
@@ -34,7 +38,7 @@ pub fn run() {
     tauri::Builder::default()
         // Must be registered first: a second launch surfaces the existing panel.
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
-            show_panel(app);
+            show_panel(app, PanelTarget::Current);
         }))
         .plugin(tauri_nspanel::init())
         .plugin(
@@ -56,8 +60,7 @@ pub fn run() {
                     if launcher == Some(*shortcut) {
                         toggle_panel(app);
                     } else if clipboard == Some(*shortcut) {
-                        show_panel(app);
-                        let _ = app.emit("panel:scope", "clipboard");
+                        show_panel(app, PanelTarget::Clipboard);
                     }
                 })
                 .build(),
@@ -97,6 +100,7 @@ pub fn run() {
             std::fs::create_dir_all(&data_dir)?;
             let db = StorageDb::open(&data_dir.join("tao.sqlite3"))?;
             let app_settings = AppSettings::load(&db);
+            tao_platform::reconcile_autostart_path();
 
             let (index_ready, index_status) = tokio::sync::watch::channel(false);
             let clipboard = db.load_clipboard(app_settings.clip_limits(tao_core::now_secs()))?;
@@ -126,11 +130,16 @@ pub fn run() {
             plugin_roots.push(user_plugin_dir.clone());
 
             let plugins = PluginRegistry::load_from_roots(&plugin_roots);
+            let http = http::client_builder().build().map_err(|error| {
+                std::io::Error::other(format!("HTTP 客户端初始化失败：{error}"))
+            })?;
 
             app.manage(AppState {
+                http,
                 apps: RwLock::new(AppIndex::default()),
                 index_status,
                 app_refresh: Mutex::new(()),
+                app_usage: state::AppUsage::default(),
                 db,
                 clipboard: RwLock::new(ClipboardHistory {
                     items: clipboard,
@@ -144,6 +153,7 @@ pub fn run() {
                 store_cache: Mutex::new(None),
                 store_inflight: Mutex::new(HashSet::new()),
                 settings: RwLock::new(app_settings.clone()),
+                settings_update: Mutex::new(()),
                 shortcuts: Mutex::new(ActiveShortcuts::default()),
             });
 
@@ -159,7 +169,7 @@ pub fn run() {
             sync_app_icon(app.handle(), &app_settings, None, false);
 
             if dev_show {
-                show_panel(app.handle());
+                show_panel(app.handle(), PanelTarget::Current);
             }
 
             Ok(())

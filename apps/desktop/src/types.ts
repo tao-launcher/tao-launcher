@@ -54,7 +54,6 @@ export interface StorePluginItem extends PluginRelease {
   description: string;
   author: string;
   category: string;
-  homepage: string | null;
   keywords: string[];
   permissionReasons: Record<string, string>;
   iconUrl: string | null;
@@ -76,23 +75,8 @@ export interface StoreCatalogResponse extends StoreConfig {
 export type ThemeMode = "system" | "dark" | "light";
 export type AppIconMode = "theme" | "dark" | "light";
 
-export function resolveAppIcon(
-  appIcon: AppIconMode,
-  theme: ThemeMode,
-  systemDark: boolean,
-): "dark" | "light" {
-  if (appIcon === "light") return "light";
-  if (appIcon === "theme") {
-    if (theme === "light") return "light";
-    if (theme === "dark") return "dark";
-    return systemDark ? "dark" : "light";
-  }
-  return "dark";
-}
-
 export interface BootstrapInfo {
   appCount: number;
-  version: string;
   theme: ThemeMode;
 }
 
@@ -126,10 +110,6 @@ export interface SettingsSnapshot {
   pluginCount: number;
   clipboardCount: number;
   version: string;
-}
-
-export interface PasteOutcome {
-  pasted: boolean;
 }
 
 export interface HighlightSegment {
@@ -202,17 +182,37 @@ export function splitHighlight(
     return [{ text, matched: false }];
   }
 
-  const index = text.toLowerCase().indexOf(query.toLowerCase());
+  const foldedQuery = query.toLowerCase();
+  // Whole-string casing handles contextual mappings such as Greek final sigma.
+  const foldedText = text.toLowerCase();
+  const index = foldedText.indexOf(foldedQuery);
   if (index === -1) {
     return [{ text, matched: false }];
   }
 
-  const end = index + query.length;
-  const parts: HighlightSegment[] = [];
-  if (index > 0) {
-    parts.push({ text: text.slice(0, index), matched: false });
+  let start = index;
+  let end = index + foldedQuery.length;
+  // Only build offsets for length-changing mappings such as İ -> i̇.
+  if (foldedText.length !== text.length) {
+    let original = 0;
+    let folded = 0;
+    for (const char of text) {
+      const next = folded + char.toLowerCase().length;
+      if (folded <= index && index < next) start = original;
+      original += char.length;
+      if (next >= end) {
+        end = original;
+        break;
+      }
+      folded = next;
+    }
   }
-  parts.push({ text: text.slice(index, end), matched: true });
+
+  const parts: HighlightSegment[] = [];
+  if (start > 0) {
+    parts.push({ text: text.slice(0, start), matched: false });
+  }
+  parts.push({ text: text.slice(start, end), matched: true });
   if (end < text.length) {
     parts.push({ text: text.slice(end), matched: false });
   }

@@ -6,7 +6,6 @@ import {
 } from "@tauri-apps/api/event";
 import type {
   BootstrapInfo,
-  PasteOutcome,
   PluginRelease,
   PluginSessionInfo,
   Scope,
@@ -40,8 +39,8 @@ export function executeItem(itemId: string): Promise<void> {
   return invoke("execute", { itemId });
 }
 
-export function pasteClipboardItem(itemId: string): Promise<PasteOutcome> {
-  return invoke<PasteOutcome>("clipboard_paste", { itemId });
+export function pasteClipboardItem(itemId: string): Promise<void> {
+  return invoke("clipboard_paste", { itemId });
 }
 
 export function hideLauncherPanel(): Promise<void> {

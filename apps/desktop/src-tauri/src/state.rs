@@ -62,6 +62,7 @@ pub struct AppState {
     pub apps: RwLock<AppIndex>,
     pub index_status: tokio::sync::watch::Receiver<bool>,
     pub app_refresh: Mutex<()>,
+    pub app_usage: AppUsage,
     pub db: StorageDb,
     pub clipboard: RwLock<ClipboardHistory>,
     pub plugins: RwLock<PluginRegistry>,
@@ -72,7 +73,9 @@ pub struct AppState {
     pub store_cache: Mutex<Option<crate::plugin_store::StoreCache>>,
     pub store_inflight: Mutex<HashSet<String>>,
     pub settings: RwLock<crate::settings::AppSettings>,
-    pub shortcuts: Mutex<crate::settings::ActiveShortcuts>,
+    pub settings_update: Mutex<()>,
+    pub shortcuts: Mutex<crate::shortcuts::ActiveShortcuts>,
+    pub http: reqwest::Client,
 }
 
 impl AppState {
@@ -115,8 +118,7 @@ pub fn initialize_app_index(app: &AppHandle, ready: tokio::sync::watch::Sender<b
         if let Some(own_app) = cached.get_mut(&app.config().identifier) {
             own_app.icon = None;
         }
-        cached.apply_usage(&state.db.load_app_usage());
-        *state.apps.write().unwrap_or_else(|e| e.into_inner()) = cached;
+        state.app_usage.publish(&state.apps, &state.db, cached);
         ready.send_replace(true);
     }
     let count = rebuild_apps(&state);
@@ -136,20 +138,98 @@ pub fn refresh_app_index(app: &AppHandle) {
 }
 
 fn rebuild_apps(state: &AppState) -> usize {
-    let mut next_index = AppIndex::scan();
+    let next_index = AppIndex::scan();
     if let Err(error) = state.db.cache_apps(&next_index) {
         eprintln!("Tao: failed to cache application index: {error}");
     }
-    next_index.apply_usage(&state.db.load_app_usage());
-    let mut current = state.apps.write().unwrap_or_else(|e| e.into_inner());
-    next_index.carry_over_icons(&current);
-    *current = next_index;
-    current.len()
+    state.app_usage.publish(&state.apps, &state.db, next_index)
+}
+
+// Serialize the read-modify-publish step with launches and resets. Scans and
+// cache writes stay outside this lock and searches only take the index lock.
+#[derive(Default)]
+pub struct AppUsage(Mutex<()>);
+
+impl AppUsage {
+    fn publish(&self, apps: &RwLock<AppIndex>, db: &StorageDb, mut next: AppIndex) -> usize {
+        let _usage = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let usage = db.load_app_usage().unwrap_or_else(|error| {
+            eprintln!("Tao: failed to load application usage: {error}");
+            apps.read()
+                .unwrap_or_else(|e| e.into_inner())
+                .entries()
+                .iter()
+                .map(|entry| (entry.id.clone(), (entry.uses, entry.last_used_at)))
+                .collect()
+        });
+        next.apply_usage(&usage);
+        let mut current = apps.write().unwrap_or_else(|e| e.into_inner());
+        next.carry_over_icons(&current);
+        *current = next;
+        current.len()
+    }
+
+    pub fn record(
+        &self,
+        apps: &RwLock<AppIndex>,
+        db: &StorageDb,
+        entry_id: &str,
+    ) -> Result<(), String> {
+        let _usage = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let now = tao_core::now_secs();
+        let uses = db.record_app_usage(entry_id, now)?;
+        if let Some(entry) = apps
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_mut(entry_id)
+        {
+            entry.uses = uses;
+            entry.last_used_at = now;
+        }
+        Ok(())
+    }
+
+    pub fn reset(&self, apps: &RwLock<AppIndex>, db: &StorageDb) -> Result<(), String> {
+        let _usage = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        db.clear_app_usage()?;
+        apps.write()
+            .unwrap_or_else(|e| e.into_inner())
+            .reset_usage();
+        Ok(())
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rebuild_uses_the_latest_reset_and_launch_counts() {
+        let usage = AppUsage::default();
+        let db = StorageDb::open(std::path::Path::new(":memory:")).unwrap();
+        let scan = || {
+            AppIndex::from_entries(vec![tao_search::AppEntry::new(
+                "id".into(),
+                "App".into(),
+                "App.app".into(),
+                None,
+                vec![],
+                None,
+            )])
+        };
+        let apps = RwLock::new(scan());
+        usage.record(&apps, &db, "id").unwrap();
+        let mut stale = scan();
+        stale.apply_usage(&db.load_app_usage().unwrap());
+        usage.reset(&apps, &db).unwrap();
+        usage.publish(&apps, &db, stale);
+        assert_eq!(apps.read().unwrap().get("id").unwrap().uses, 0);
+        let in_flight = scan();
+        usage.record(&apps, &db, "id").unwrap();
+        usage.publish(&apps, &db, in_flight);
+        assert_eq!(apps.read().unwrap().get("id").unwrap().uses, 1);
+        assert_eq!(db.load_app_usage().unwrap()["id"].0, 1);
+    }
 
     #[test]
     fn only_a_successful_external_open_cancels_focus_restoration() {

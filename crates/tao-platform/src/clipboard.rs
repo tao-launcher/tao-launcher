@@ -19,7 +19,7 @@ fn pasteboard_string_type() -> &'static NSPasteboardType {
 /// Sampling the change count never requests the pasteboard contents.
 #[cfg(target_os = "macos")]
 pub fn clipboard_change_count() -> isize {
-    NSPasteboard::generalPasteboard().changeCount()
+    objc2::rc::autoreleasepool(|_| NSPasteboard::generalPasteboard().changeCount())
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -33,19 +33,21 @@ pub fn read_public_clipboard_text(max_bytes: usize) -> Option<String> {
 
 #[cfg(target_os = "macos")]
 pub fn read_clipboard_change(change: isize, max_bytes: usize) -> Option<String> {
-    let pasteboard = NSPasteboard::generalPasteboard();
-    let is_private = pasteboard.types()?.iter().any(|uti| {
-        let name = uti.to_string();
-        PRIVATE_PASTEBOARD_TYPES.contains(&name.as_str())
-    });
-    if is_private || pasteboard.changeCount() != change {
-        return None;
-    }
+    objc2::rc::autoreleasepool(|_| {
+        let pasteboard = NSPasteboard::generalPasteboard();
+        let is_private = pasteboard.types()?.iter().any(|uti| {
+            let name = uti.to_string();
+            PRIVATE_PASTEBOARD_TYPES.contains(&name.as_str())
+        });
+        if is_private || pasteboard.changeCount() != change {
+            return None;
+        }
 
-    let text = pasteboard
-        .stringForType(pasteboard_string_type())?
-        .to_string();
-    (pasteboard.changeCount() == change && text.len() <= max_bytes).then_some(text)
+        let text = pasteboard
+            .stringForType(pasteboard_string_type())?
+            .to_string();
+        (pasteboard.changeCount() == change && text.len() <= max_bytes).then_some(text)
+    })
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -54,12 +56,19 @@ pub fn read_clipboard_change(_change: isize, _max_bytes: usize) -> Option<String
 }
 
 #[cfg(target_os = "macos")]
-pub fn write_clipboard(text: &str) {
-    let pasteboard = NSPasteboard::generalPasteboard();
-    pasteboard.clearContents();
-    let value = NSString::from_str(text);
-    pasteboard.setString_forType(&value, pasteboard_string_type());
+pub fn write_clipboard(text: &str) -> Result<isize, String> {
+    objc2::rc::autoreleasepool(|_| {
+        let pasteboard = NSPasteboard::generalPasteboard();
+        pasteboard.clearContents();
+        let value = NSString::from_str(text);
+        if !pasteboard.setString_forType(&value, pasteboard_string_type()) {
+            return Err("无法写入系统剪贴板".to_owned());
+        }
+        Ok(pasteboard.changeCount())
+    })
 }
 
 #[cfg(not(target_os = "macos"))]
-pub fn write_clipboard(_text: &str) {}
+pub fn write_clipboard(_text: &str) -> Result<isize, String> {
+    Err("仅 macOS 支持写入剪贴板".to_owned())
+}

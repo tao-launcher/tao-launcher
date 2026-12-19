@@ -1,3 +1,4 @@
+use std::collections::BinaryHeap;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -87,6 +88,17 @@ fn raw_bytes_to_path(raw: &[u8]) -> PathBuf {
     PathBuf::from(String::from_utf8_lossy(raw).into_owned())
 }
 
+fn file_match_rank(name: &str, query_lower: &str) -> u8 {
+    let name_lower = name.to_lowercase();
+    if name_lower == query_lower {
+        0
+    } else if name_lower.starts_with(query_lower) {
+        1
+    } else {
+        2
+    }
+}
+
 /// Filename search through the Spotlight index. Capped at 250ms; complete
 /// lines emitted before timeout are still returned.
 pub fn search_files(query: &str, limit: usize) -> Vec<ResultItem> {
@@ -95,6 +107,7 @@ pub fn search_files(query: &str, limit: usize) -> Vec<ResultItem> {
         return Vec::new();
     }
 
+    let query_lower = query.to_lowercase();
     let home = std::env::var("HOME").unwrap_or_else(|_| "/".to_owned());
     let home_path = Path::new(&home);
     let paths = run_mdfind_nul(
@@ -102,37 +115,52 @@ pub fn search_files(query: &str, limit: usize) -> Vec<ResultItem> {
         Duration::from_millis(250),
     );
 
-    let mut items = Vec::new();
-    for path_buf in paths {
-        if is_internal_home_file(&path_buf, home_path) {
+    ranked_files(paths, home_path, &query_lower, limit)
+}
+
+fn ranked_files(
+    paths: Vec<PathBuf>,
+    home: &Path,
+    query_lower: &str,
+    limit: usize,
+) -> Vec<ResultItem> {
+    // Keep the worst retained key at the root. The original index breaks ties
+    // so equally good matches stay in Spotlight order.
+    let mut best = BinaryHeap::with_capacity(limit.min(paths.len()));
+    for (index, path) in paths.into_iter().enumerate() {
+        if is_internal_home_file(&path, home) {
             continue;
         }
-
-        let Some(name) = path_buf.file_name().and_then(OsStr::to_str) else {
+        let Some(name) = path.file_name().and_then(OsStr::to_str) else {
             continue;
         };
-        let subtitle = path_buf
-            .parent()
-            .map(|parent| display_home_path(parent, home_path))
-            .unwrap_or_default();
-
-        items.push(ResultItem {
-            id: format!("file:{}", path_buf.to_string_lossy()),
-            kind: ResultKind::File,
-            title: name.to_owned(),
-            subtitle,
-            hint: "打开目录 ↩".to_owned(),
-            icon: None,
-            score: 500.0 - items.len() as f64,
-            match_type: None,
-        });
-
-        if items.len() >= limit {
-            break;
+        let key = (file_match_rank(name, query_lower), name.len(), index);
+        if best.len() < limit {
+            best.push((key, path));
+        } else if let Some(mut worst) = best.peek_mut()
+            && key < worst.0
+        {
+            *worst = (key, path);
         }
     }
 
-    items
+    best.into_sorted_vec()
+        .into_iter()
+        .enumerate()
+        .map(|(index, (_, path))| ResultItem {
+            id: format!("file:{}", path.to_string_lossy()),
+            kind: ResultKind::File,
+            title: path.file_name().unwrap().to_string_lossy().into_owned(),
+            subtitle: path
+                .parent()
+                .map(|p| display_home_path(p, home))
+                .unwrap_or_default(),
+            hint: "打开目录 ↩".to_owned(),
+            icon: None,
+            score: 500.0 - index as f64,
+            match_type: None,
+        })
+        .collect()
 }
 
 /// Hide files that are implementation details of macOS, apps, caches or
@@ -141,12 +169,7 @@ pub(crate) fn is_internal_home_file(path: &Path, home: &Path) -> bool {
     let Ok(relative) = path.strip_prefix(home) else {
         return false;
     };
-    let components: Vec<_> = relative.components().collect();
-    if components.is_empty() {
-        return false;
-    }
-
-    let inside_library = components.first().is_some_and(|component| {
+    let inside_library = relative.components().next().is_some_and(|component| {
         component
             .as_os_str()
             .to_string_lossy()
@@ -156,7 +179,7 @@ pub(crate) fn is_internal_home_file(path: &Path, home: &Path) -> bool {
         return true;
     }
 
-    components.iter().any(|component| {
+    relative.components().any(|component| {
         let name = component.as_os_str();
         let value = name.to_string_lossy();
         value.starts_with('.')
@@ -203,20 +226,21 @@ fn is_package_component(component: &OsStr) -> bool {
         .extension()
         .and_then(OsStr::to_str)
         .is_some_and(|extension| {
-            matches!(
-                extension.to_ascii_lowercase().as_str(),
-                "app"
-                    | "framework"
-                    | "bundle"
-                    | "xcodeproj"
-                    | "xcworkspace"
-                    | "photoslibrary"
-                    | "musiclibrary"
-                    | "tvlibrary"
-                    | "aplibrary"
-                    | "sparsebundle"
-                    | "pkg"
-            )
+            [
+                "app",
+                "framework",
+                "bundle",
+                "xcodeproj",
+                "xcworkspace",
+                "photoslibrary",
+                "musiclibrary",
+                "tvlibrary",
+                "aplibrary",
+                "sparsebundle",
+                "pkg",
+            ]
+            .iter()
+            .any(|suffix| extension.eq_ignore_ascii_case(suffix))
         })
 }
 
@@ -243,5 +267,35 @@ fn format_prefixed_path(prefix: &str, relative: &Path) -> String {
         prefix.to_owned()
     } else {
         format!("{prefix}/{}", relative.display())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keeps_late_exact_matches_and_stable_ties_in_a_broad_search() {
+        let home = Path::new("/home");
+        let mut paths = (0..10_000)
+            .map(|i| home.join(format!("note-{i}.md")))
+            .collect::<Vec<_>>();
+        paths.extend(["md-b", "md-a", "md-c", ".hidden/md", "docs/MD"].map(|p| home.join(p)));
+        let results = ranked_files(paths, home, "md", 3);
+        assert_eq!(
+            results.iter().map(|r| r.title.as_str()).collect::<Vec<_>>(),
+            ["MD", "md-b", "md-a"]
+        );
+        assert_eq!(results[0].subtitle, "~/docs");
+    }
+
+    #[test]
+    fn ranks_exact_filename_matches_before_prefix_and_substring() {
+        let exact = file_match_rank("report.pdf", "report.pdf");
+        let prefix = file_match_rank("report.pdf.bak", "report.pdf");
+        let substring = file_match_rank("my-report.pdf.txt", "report.pdf");
+        assert!(exact < prefix);
+        assert!(prefix < substring);
+        assert_eq!(file_match_rank("REPORT.PDF", "report.pdf"), exact);
     }
 }

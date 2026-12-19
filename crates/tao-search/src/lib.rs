@@ -8,7 +8,7 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use tao_core::{ResultItem, ResultKind, now_secs};
+use tao_core::{ResultItem, ResultKind};
 
 pub use files::search_files;
 pub use rank::{SearchTerms, normalize_query};
@@ -123,10 +123,7 @@ impl AppIndex {
 
     pub fn apply_usage(&mut self, usage: &HashMap<String, (u32, i64)>) {
         for entry in &mut self.entries {
-            if let Some((uses, last_used_at)) = usage.get(&entry.id) {
-                entry.uses = *uses;
-                entry.last_used_at = *last_used_at;
-            }
+            (entry.uses, entry.last_used_at) = usage.get(&entry.id).copied().unwrap_or_default();
         }
     }
 
@@ -135,13 +132,6 @@ impl AppIndex {
             entry.uses = 0;
             entry.last_used_at = 0;
         }
-    }
-
-    pub fn bump_usage(&mut self, entry_id: &str) -> Option<(u32, i64)> {
-        let entry = self.entries.iter_mut().find(|entry| entry.id == entry_id)?;
-        entry.uses = entry.uses.saturating_add(1);
-        entry.last_used_at = now_secs();
-        Some((entry.uses, entry.last_used_at))
     }
 
     pub fn search(&self, query: &str, limit: usize) -> Vec<ResultItem> {
@@ -236,9 +226,8 @@ mod tests {
 
     #[test]
     fn chinese_filename_alias_is_searchable() {
-        let root =
-            std::env::temp_dir().join(format!("tao-weread-{}-{}", std::process::id(), now_secs()));
-        let contents = root.join("微信读书.app").join("Contents");
+        let root = tempfile::tempdir().unwrap();
+        let contents = root.path().join("微信读书.app").join("Contents");
         std::fs::create_dir_all(&contents).unwrap();
         std::fs::write(
             contents.join("Info.plist"),
@@ -252,7 +241,7 @@ mod tests {
         )
         .unwrap();
 
-        let index = AppIndex::scan_roots(std::slice::from_ref(&root));
+        let index = AppIndex::scan_roots(&[root.path().to_owned()]);
         let entry = index
             .entries
             .iter()
@@ -264,18 +253,12 @@ mod tests {
         assert!(!index.search("微信读书", 10).is_empty());
         assert!(!index.search("wxds", 10).is_empty());
         assert!(!index.search("weread", 10).is_empty());
-
-        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
     fn localized_chinese_name_is_used_and_aliases_remain_searchable() {
-        let root = std::env::temp_dir().join(format!(
-            "tao-localized-{}-{}",
-            std::process::id(),
-            now_secs()
-        ));
-        let contents = root.join("WeRead.app").join("Contents");
+        let root = tempfile::tempdir().unwrap();
+        let contents = root.path().join("WeRead.app").join("Contents");
         let resources = contents.join("Resources").join("zh-Hans.lproj");
         std::fs::create_dir_all(&resources).unwrap();
         std::fs::write(
@@ -295,7 +278,7 @@ mod tests {
         )
         .unwrap();
 
-        let index = AppIndex::scan_roots(std::slice::from_ref(&root));
+        let index = AppIndex::scan_roots(&[root.path().to_owned()]);
         let entry = index
             .entries
             .iter()
@@ -307,18 +290,12 @@ mod tests {
         assert!(!index.search("微信读书", 10).is_empty());
         assert!(!index.search("wxds", 10).is_empty());
         assert!(!index.search("weread", 10).is_empty());
-
-        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
     fn parses_loctable_and_builtin_bilingual_synonyms() {
-        let root = std::env::temp_dir().join(format!(
-            "tao-loctable-{}-{}",
-            std::process::id(),
-            now_secs()
-        ));
-        let contents = root.join("Terminal.app").join("Contents");
+        let root = tempfile::tempdir().unwrap();
+        let contents = root.path().join("Terminal.app").join("Contents");
         let resources = contents.join("Resources");
         std::fs::create_dir_all(&resources).unwrap();
         std::fs::write(
@@ -342,15 +319,13 @@ mod tests {
         )
         .unwrap();
 
-        let index = AppIndex::scan_roots(std::slice::from_ref(&root));
+        let index = AppIndex::scan_roots(&[root.path().to_owned()]);
         let entry = index.get("com.apple.Terminal").expect("Terminal indexed");
         assert_eq!(entry.name, "终端");
         assert!(!index.search("terminal", 5).is_empty());
         assert!(!index.search("终端", 5).is_empty());
         assert!(!index.search("zd", 5).is_empty());
         assert!(!index.search("minglinghang", 5).is_empty());
-
-        let _ = std::fs::remove_dir_all(root);
     }
 
     #[cfg(target_os = "macos")]
@@ -404,9 +379,8 @@ mod tests {
 
     #[test]
     fn excludes_background_only_and_detects_missing_bundle_icons() {
-        let root =
-            std::env::temp_dir().join(format!("tao-bgonly-{}-{}", std::process::id(), now_secs()));
-        let cli_contents = root.join("WeChatPayCLI.app").join("Contents");
+        let root = tempfile::tempdir().unwrap();
+        let cli_contents = root.path().join("WeChatPayCLI.app").join("Contents");
         std::fs::create_dir_all(&cli_contents).unwrap();
         std::fs::write(
             cli_contents.join("Info.plist"),
@@ -419,14 +393,14 @@ mod tests {
         )
         .unwrap();
 
-        assert!(!bundle_has_icon_resource(&root.join("WeChatPayCLI.app")));
-        let index = AppIndex::scan_roots(std::slice::from_ref(&root));
+        assert!(!bundle_has_icon_resource(
+            &root.path().join("WeChatPayCLI.app")
+        ));
+        let index = AppIndex::scan_roots(&[root.path().to_owned()]);
         assert!(
             index.is_empty(),
             "LSBackgroundOnly CLI bundle must be filtered"
         );
-
-        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
@@ -480,27 +454,19 @@ mod tests {
 
     #[test]
     fn indexes_app_without_info_plist() {
-        let root = std::env::temp_dir().join(format!(
-            "tao-no-plist-{}-{}",
-            std::process::id(),
-            now_secs()
-        ));
-        std::fs::create_dir_all(root.join("Plain.app").join("Contents")).unwrap();
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root.path().join("Plain.app").join("Contents")).unwrap();
 
-        let index = AppIndex::scan_roots(std::slice::from_ref(&root));
+        let index = AppIndex::scan_roots(&[root.path().to_owned()]);
         assert!(index.entries.iter().any(|entry| entry.name == "Plain"));
-
-        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
     fn indexes_chinese_app_file_without_contents() {
-        let root =
-            std::env::temp_dir().join(format!("tao-alias-{}-{}", std::process::id(), now_secs()));
-        std::fs::create_dir_all(&root).unwrap();
-        std::fs::write(root.join("微信读书.app"), b"alias").unwrap();
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("微信读书.app"), b"alias").unwrap();
 
-        let index = AppIndex::scan_roots(std::slice::from_ref(&root));
+        let index = AppIndex::scan_roots(&[root.path().to_owned()]);
         let entry = index
             .entries
             .iter()
@@ -510,8 +476,6 @@ mod tests {
         assert!(entry.path.ends_with(Path::new("微信读书.app")));
         assert!(!index.search("微信读书", 10).is_empty());
         assert!(!index.search("wxds", 10).is_empty());
-
-        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
@@ -595,9 +559,8 @@ mod tests {
 
     #[test]
     fn scans_nested_app_bundles() {
-        let root =
-            std::env::temp_dir().join(format!("tao-scan-{}-{}", std::process::id(), now_secs()));
-        let contents = root.join("Vendor").join("Demo.app").join("Contents");
+        let root = tempfile::tempdir().unwrap();
+        let contents = root.path().join("Vendor").join("Demo.app").join("Contents");
         std::fs::create_dir_all(&contents).unwrap();
         std::fs::write(
             contents.join("Info.plist"),
@@ -610,13 +573,11 @@ mod tests {
         )
         .unwrap();
 
-        let index = AppIndex::scan_roots(std::slice::from_ref(&root));
+        let index = AppIndex::scan_roots(&[root.path().to_owned()]);
         assert!(
             index.entries.iter().any(|entry| entry.name == "Demo"),
             "nested .app should be indexed"
         );
-
-        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

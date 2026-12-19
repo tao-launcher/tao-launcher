@@ -4,11 +4,12 @@ use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication, NSWork
 /// Return the PID of the currently frontmost application, excluding this process.
 #[cfg(target_os = "macos")]
 pub fn frontmost_pid() -> Option<i32> {
-    let pid = NSWorkspace::sharedWorkspace()
-        .frontmostApplication()?
-        .processIdentifier();
-
-    (pid > 0 && pid != std::process::id() as i32).then_some(pid)
+    objc2::rc::autoreleasepool(|_| {
+        let pid = NSWorkspace::sharedWorkspace()
+            .frontmostApplication()?
+            .processIdentifier();
+        (pid > 0 && pid != std::process::id() as i32).then_some(pid)
+    })
 }
 
 #[cfg(not(target_os = "macos"))]

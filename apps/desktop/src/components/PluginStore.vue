@@ -369,6 +369,7 @@ onUnmounted(() => {
             class="store-icon"
             :src="item.iconUrl"
             alt=""
+            referrerpolicy="no-referrer"
             aria-hidden="true"
             @error="failedIcons[item.id] = true"
           />

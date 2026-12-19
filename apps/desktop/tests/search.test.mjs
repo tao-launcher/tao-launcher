@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { effectScope, nextTick } from "vue";
-import { groupResults, useLauncherSearch } from "../src/lib/search.ts";
+import { groupResults, pluginLaunchInput, useLauncherSearch } from "../src/lib/search.ts";
 
 const item = (kind, id, score = 500) => ({ kind, id, score });
 const app = item("app", "safari");
@@ -110,6 +110,22 @@ test("a pending Enter survives index refresh exactly once and ignores obsolete f
   assert.deepEqual(opened, [file.id]);
 });
 
+test("opening or reopening clipboard sends one empty clipboard query per show", async (t) => {
+  const calls = [];
+  const search = setup(t, async (query, scope) => {
+    calls.push([query, scope]);
+    return [];
+  });
+  search.query.value = "old";
+  await nextTick();
+  for (let i = 0; i < 2; i++) {
+    search.cancelSearch();
+    search.showClipboard();
+    await nextTick();
+    assert.deepEqual(calls.splice(0), [["", "clipboard"]]);
+  }
+});
+
 test("leaving for settings discards clipboard results before the next search returns", async (t) => {
   const next = Promise.withResolvers();
   let calls = 0;
@@ -211,4 +227,19 @@ test("a selected clipboard entry survives the combined row cap", () => {
   assert.equal(results.ordered.length, 30);
   assert.equal(results.ordered.at(-1).id, "clip7");
   assert.equal(new Set(results.ordered.map((row) => row.id)).size, 30);
+});
+
+test("plugin launch only carries input when a content match survives grouping", () => {
+  const plugin = item("plugin", "plugin:com.tao.stock-monitor");
+  const { ordered } = groupResults([{ ...plugin, matchType: "regex" }]);
+  assert.deepEqual(pluginLaunchInput(ordered[0], " BTC "), {
+    pluginId: "com.tao.stock-monitor",
+    initialQuery: "BTC",
+    matchType: "regex",
+  });
+  assert.deepEqual(pluginLaunchInput(plugin, "sol"), {
+    pluginId: "com.tao.stock-monitor",
+    initialQuery: "",
+    matchType: null,
+  });
 });

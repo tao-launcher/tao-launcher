@@ -19,7 +19,7 @@ import {
   setPanelHeight,
   syncSystemAppIcon,
 } from "./lib/ipc";
-import { useLauncherSearch } from "./lib/search";
+import { pluginLaunchInput, useLauncherSearch } from "./lib/search";
 import { useAppIcons } from "./lib/appIcons";
 import { useResultNavigation } from "./lib/navigation";
 import { createPanelResizer } from "./lib/panelHeight";
@@ -57,6 +57,7 @@ const inputEl = ref<HTMLInputElement | null>(null);
 const resultsEl = ref<HTMLDivElement | null>(null);
 const resultsContentEl = ref<HTMLDivElement | null>(null);
 const footerEl = ref<HTMLElement | null>(null);
+type PanelTarget = "current" | "clipboard" | "store" | "settings";
 type View = "search" | "store" | "settings" |
   (PluginSessionInfo & { initialQuery: string; matchType: string | null });
 const view = ref<View>("search");
@@ -225,22 +226,13 @@ async function activateSelected(index = selected.value) {
     }
 
     if (item.kind === "plugin") {
-      const pluginId = item.id.startsWith("plugin:")
-        ? item.id.slice("plugin:".length)
-        : item.id;
-      const inferredMatchType = item.matchType ?? null;
-      const payload = inferredMatchType
-        ? stripCommandPrefix(query.value).trim()
-        : "";
-      await openPlugin(pluginId, payload, inferredMatchType);
+      const { pluginId, initialQuery, matchType } = pluginLaunchInput(item, query.value);
+      await openPlugin(pluginId, initialQuery, matchType);
       return;
     }
 
     if (item.kind === "clipboard") {
-      const outcome = await pasteClipboardItem(item.id);
-      if (!outcome.pasted) {
-        await hideLauncherPanel();
-      }
+      await pasteClipboardItem(item.id);
       return;
     }
 
@@ -327,32 +319,20 @@ onMounted(() => {
     syncPanelHeight();
   });
 
-  events.on("panel:shown", () => {
+  events.on<PanelTarget>("panel:shown", ({ payload }) => {
+    if (payload === "store" || payload === "settings") {
+      switchView(payload);
+    } else if (payload === "clipboard") {
+      switchView("search");
+      search.showClipboard();
+    } else if (inSearch.value) {
+      void runSearch();
+    }
     triggerEntrance();
     nextTick(() => {
       focusInput();
       syncPanelHeight();
     });
-    void runSearch();
-  });
-
-  events.on<string>("panel:scope", (event) => {
-    switchView("search");
-    if (event.payload === "clipboard") {
-      const unchanged = scope.value === "clipboard" && !query.value;
-      scope.value = "clipboard";
-      query.value = "";
-      if (unchanged) void runSearch();
-    }
-    nextTick(focusInput);
-  });
-
-  events.on("panel:store", () => {
-    switchView("store");
-  });
-
-  events.on("panel:settings", () => {
-    switchView("settings");
   });
 
   events.on<AppSettings>("settings:updated", (event) => {

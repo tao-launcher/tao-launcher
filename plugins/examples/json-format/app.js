@@ -1,3 +1,4 @@
+import { formatJson } from "./format.mjs";
 import { tao } from "./sdk.js";
 
 const DRAFT_KEY = "draft";
@@ -50,8 +51,7 @@ function transform(mode = currentMode, persist = true) {
   }
 
   try {
-    const parsed = JSON.parse(raw);
-    const formatted = JSON.stringify(parsed, null, mode === "minify" ? 0 : 2);
+    const formatted = formatJson(raw, mode);
     lastValidOutput = formatted;
     outputEl.textContent = formatted;
     outputEl.classList.remove("is-error");
@@ -64,8 +64,9 @@ function transform(mode = currentMode, persist = true) {
     outputEl.textContent =
       error instanceof Error ? error.message : String(error);
     outputEl.classList.add("is-error");
-    outputMetaEl.textContent = "语法错误";
-    setStatus("JSON 语法无效", true);
+    const syntaxError = error instanceof SyntaxError;
+    outputMetaEl.textContent = syntaxError ? "语法错误" : "格式化失败";
+    setStatus(syntaxError ? "JSON 语法无效" : "无法生成预览", true);
   }
 }
 

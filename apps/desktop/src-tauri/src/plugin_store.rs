@@ -7,14 +7,16 @@ use semver::Version;
 use serde::{Deserialize, Serialize};
 use tao_plugin_host::{InstalledPlugin, PluginRegistry, valid_id};
 use tauri::{AppHandle, Emitter, Manager};
-use url::Url;
+use url::{Host, Url};
 
 use crate::db::SETTING_REGISTRY_URL;
+use crate::http::Redirects;
 use crate::plugin_archive::{
     MAX_ARCHIVE_BYTES, PluginRelease, find_user_plugin_dirs, install_archive_atomically,
     remove_plugin_path,
 };
 use crate::state::{AppState, reload_plugins};
+use crate::tasks::blocking;
 
 pub const DEFAULT_PLUGIN_REGISTRY_URL: &str =
     "https://github.com/DongXiaojian/tao-plugins/releases/latest/download/registry.json";
@@ -25,7 +27,7 @@ const PACKAGE_TIMEOUT_SECS: u64 = 30;
 const MAX_REDIRECTS: usize = 6;
 const MAX_REGISTRY_BYTES: usize = 5 * 1024 * 1024;
 
-fn default_one() -> u32 {
+fn default_schema_version() -> u32 {
     1
 }
 
@@ -39,7 +41,7 @@ pub struct StoreCache {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteRegistry {
-    #[serde(default = "default_one")]
+    #[serde(default = "default_schema_version")]
     pub schema_version: u32,
     #[serde(default)]
     pub updated_at: Option<String>,
@@ -59,8 +61,6 @@ pub struct RemotePluginEntry {
     pub author: String,
     #[serde(default)]
     pub category: Option<String>,
-    #[serde(default)]
-    pub homepage: Option<String>,
     #[serde(default)]
     pub keywords: Vec<String>,
     #[serde(default)]
@@ -87,7 +87,6 @@ pub struct StorePluginItem {
     pub description: String,
     pub author: String,
     pub category: String,
-    pub homepage: Option<String>,
     pub keywords: Vec<String>,
     pub permission_reasons: HashMap<String, String>,
     pub icon_url: Option<String>,
@@ -145,11 +144,16 @@ impl Drop for PluginMutationGuard {
 }
 
 #[tauri::command]
-pub fn plugin_store_config(app: AppHandle) -> StoreConfig {
-    StoreConfig {
-        registry_url: resolve_registry_url(&app),
+pub async fn plugin_store_config(app: AppHandle) -> Result<StoreConfig, String> {
+    Ok(StoreConfig {
+        registry_url: read_registry_url(&app).await?,
         default_registry_url: DEFAULT_PLUGIN_REGISTRY_URL,
-    }
+    })
+}
+
+async fn read_registry_url(app: &AppHandle) -> Result<String, String> {
+    let app = app.clone();
+    blocking(move || Ok(resolve_registry_url(&app))).await
 }
 
 #[tauri::command]
@@ -157,7 +161,7 @@ pub async fn plugin_store_list(
     force_refresh: Option<bool>,
     app: AppHandle,
 ) -> Result<StoreCatalogResponse, String> {
-    let registry_url = resolve_registry_url(&app);
+    let registry_url = read_registry_url(&app).await?;
     let (registry, from_cache, warning) =
         match load_remote_registry(&app, &registry_url, force_refresh.unwrap_or(false)).await {
             Ok((registry, cached)) => (Some(registry), cached, None),
@@ -191,7 +195,7 @@ pub async fn plugin_store_install(
 
     let _guard = PluginMutationGuard::acquire(&app, plugin_id)?;
 
-    if resolve_registry_url(&app) != registry_url {
+    if read_registry_url(&app).await? != registry_url {
         return Err("插件仓库已切换，请刷新后重试".to_owned());
     }
     let (registry, _) = load_remote_registry(&app, &registry_url, false).await?;
@@ -202,29 +206,35 @@ pub async fn plugin_store_install(
         return Err(reason);
     }
 
-    let download_url = validate_store_url(&entry.download_url)?;
-    let archive_bytes =
-        download_bounded(download_url, PACKAGE_TIMEOUT_SECS, MAX_ARCHIVE_BYTES).await?;
+    let download_url = Url::parse(entry.download_url.trim()).map_err(|_| "无效的插件下载地址")?;
+    validate_store_transition(&validate_store_url(&registry_url)?, &download_url)?;
+    let client = app.state::<AppState>().http.clone();
+    let archive_bytes = download_bounded(
+        &client,
+        download_url,
+        PACKAGE_TIMEOUT_SECS,
+        MAX_ARCHIVE_BYTES,
+    )
+    .await?;
 
-    let state = app.state::<AppState>();
-    let user_plugin_dir = state.user_plugin_dir.clone();
     let release = entry.release.clone();
-    let install_app = app.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        if resolve_registry_url(&install_app) != registry_url {
+    blocking(move || {
+        if resolve_registry_url(&app) != registry_url {
             return Err("插件仓库已切换，请刷新后重试".to_owned());
         }
-        install_archive_atomically(&archive_bytes, &release, &user_plugin_dir)
+        let state = app.state::<AppState>();
+        install_archive_atomically(&archive_bytes, &release, &state.user_plugin_dir)?;
+        refresh_after_mutation(&app, &state, &release.id);
+        let plugins = state.plugins.read().map_err(|_| "插件注册表不可用")?;
+        if !plugins
+            .sources(&release.id)
+            .contains(&state.user_plugin_dir)
+        {
+            return Err("安装后无法读取插件状态".to_owned());
+        }
+        Ok(())
     })
     .await
-    .map_err(|error| format!("安装任务异常终止：{error}"))??;
-
-    refresh_after_mutation(&app, &state, plugin_id);
-    let plugins = state.plugins.read().map_err(|_| "插件注册表不可用")?;
-    if !plugins.sources(plugin_id).contains(&state.user_plugin_dir) {
-        return Err("安装后无法读取插件状态".to_owned());
-    }
-    Ok(())
 }
 
 fn reviewed_entry<'a>(
@@ -239,7 +249,7 @@ fn reviewed_entry<'a>(
 }
 
 #[tauri::command]
-pub fn plugin_store_uninstall(
+pub async fn plugin_store_uninstall(
     plugin_id: String,
     clear_data: Option<bool>,
     app: AppHandle,
@@ -250,25 +260,28 @@ pub fn plugin_store_uninstall(
 
     let _guard = PluginMutationGuard::acquire(&app, &plugin_id)?;
 
-    let state = app.state::<AppState>();
-    let matched_dirs = find_user_plugin_dirs(&state.user_plugin_dir, &plugin_id)?;
-    if matched_dirs.is_empty() {
-        return Err("该插件不是用户已安装的插件（内置插件无法卸载）".to_owned());
-    }
+    blocking(move || {
+        let state = app.state::<AppState>();
+        let matched_dirs = find_user_plugin_dirs(&state.user_plugin_dir, &plugin_id)?;
+        if matched_dirs.is_empty() {
+            return Err("该插件不是用户已安装的插件（内置插件无法卸载）".to_owned());
+        }
 
-    for dir in matched_dirs {
-        remove_plugin_path(&dir)?;
-    }
+        for dir in matched_dirs {
+            remove_plugin_path(&dir)?;
+        }
 
-    if clear_data.unwrap_or(false) {
-        state
-            .db
-            .plugin_clear_storage(&plugin_id)
-            .map_err(str::to_owned)?;
-    }
+        if clear_data.unwrap_or(false) {
+            state
+                .db
+                .plugin_clear_storage(&plugin_id)
+                .map_err(str::to_owned)?;
+        }
 
-    refresh_after_mutation(&app, &state, &plugin_id);
-    Ok(())
+        refresh_after_mutation(&app, &state, &plugin_id);
+        Ok(())
+    })
+    .await
 }
 
 fn refresh_after_mutation(app: &AppHandle, state: &AppState, plugin_id: &str) {
@@ -283,23 +296,21 @@ fn refresh_after_mutation(app: &AppHandle, state: &AppState, plugin_id: &str) {
 
 pub(crate) fn resolve_registry_url(app: &AppHandle) -> String {
     let state = app.state::<AppState>();
-    if let Some(saved) = state.db.setting_get(SETTING_REGISTRY_URL) {
-        let trimmed = saved.trim();
-        if !trimmed.is_empty() {
-            return normalize_registry_url(trimmed)
-                .map(String::from)
-                .unwrap_or_else(|_| trimmed.to_owned());
-        }
-    }
-    if let Ok(env_url) = std::env::var("TAO_PLUGIN_REGISTRY_URL") {
-        let trimmed = env_url.trim();
-        if !trimmed.is_empty() {
-            return normalize_registry_url(trimmed)
-                .map(String::from)
-                .unwrap_or_else(|_| trimmed.to_owned());
-        }
-    }
-    DEFAULT_PLUGIN_REGISTRY_URL.to_owned()
+    let configured = state
+        .db
+        .setting_get(SETTING_REGISTRY_URL)
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| std::env::var("TAO_PLUGIN_REGISTRY_URL").ok());
+    let Some(raw) = configured
+        .as_deref()
+        .map(str::trim)
+        .filter(|url| !url.is_empty())
+    else {
+        return DEFAULT_PLUGIN_REGISTRY_URL.to_owned();
+    };
+    normalize_registry_url(raw)
+        .map(String::from)
+        .unwrap_or_else(|_| raw.to_owned())
 }
 
 /// Normalize user-supplied registry sources so pasting a GitHub repo URL
@@ -349,28 +360,64 @@ pub(crate) fn normalize_registry_url(raw: &str) -> Result<Url, String> {
     Ok(parsed)
 }
 
-fn is_allowed_store_url(url: &Url) -> bool {
-    let Some(host) = url.host_str() else {
-        return false;
-    };
-    match url.scheme() {
-        "https" => true,
-        "http" => matches!(
-            host.to_ascii_lowercase().as_str(),
-            "localhost" | "127.0.0.1"
-        ),
-        _ => false,
+// A local address is not necessarily a valid development origin. In
+// particular, wildcard bind addresses must never be used as destinations.
+fn is_loopback_store_url(url: &Url) -> bool {
+    match url.host() {
+        Some(Host::Ipv4(ip)) => ip.is_loopback() || ip.is_unspecified(),
+        Some(Host::Ipv6(ip)) => {
+            let ip = ip.to_canonical();
+            ip.is_loopback() || ip.is_unspecified()
+        }
+        Some(Host::Domain(name)) => {
+            let name = name.trim_end_matches('.');
+            name == "localhost" || name.ends_with(".localhost")
+        }
+        None => false,
     }
 }
 
-fn validate_store_url(raw: &str) -> Result<Url, String> {
-    let parsed = Url::parse(raw.trim()).map_err(|_| format!("无效的仓库或下载地址：{raw}"))?;
-    if !is_allowed_store_url(&parsed) {
-        return Err(format!(
-            "仅允许 HTTPS 地址（或本地调试地址 http://127.0.0.1 / localhost）：{raw}"
-        ));
+fn is_allowed_store_url(url: &Url) -> bool {
+    // Detect every local spelling above, but only opt the explicit development
+    // hosts into plain HTTP. Unspecified addresses are never destinations.
+    let dev_host = match url.host() {
+        None => return false,
+        Some(Host::Ipv4(ip)) if ip.is_unspecified() => return false,
+        Some(Host::Ipv6(ip)) if ip.to_canonical().is_unspecified() => return false,
+        Some(Host::Ipv4(ip)) => ip == std::net::Ipv4Addr::LOCALHOST,
+        Some(Host::Ipv6(ip)) => ip == std::net::Ipv6Addr::LOCALHOST,
+        Some(Host::Domain(name)) => name == "localhost",
+    };
+    url.scheme() == "https" || (cfg!(debug_assertions) && url.scheme() == "http" && dev_host)
+}
+
+fn validate_store_transition(source: &Url, target: &Url) -> Result<(), String> {
+    if !is_allowed_store_url(target) {
+        return Err("不支持该插件资源地址".to_owned());
     }
-    Ok(parsed)
+    if is_loopback_store_url(target) && !is_loopback_store_url(source) {
+        return Err("远端插件资源不能指向本地地址".to_owned());
+    }
+    Ok(())
+}
+
+fn sanitize_remote_icon_url(raw: Option<&str>, local_registry: bool) -> Option<String> {
+    let parsed = Url::parse(raw?.trim()).ok()?;
+    (is_allowed_store_url(&parsed) && (local_registry || !is_loopback_store_url(&parsed)))
+        .then(|| parsed.to_string())
+}
+
+fn validate_store_url(raw: &str) -> Result<Url, String> {
+    let parsed = Url::parse(raw.trim()).map_err(|_| "无效的仓库或下载地址")?;
+    if is_allowed_store_url(&parsed) {
+        return Ok(parsed);
+    }
+    Err(if cfg!(debug_assertions) {
+        "仅允许 HTTPS 地址或本地回环 HTTP 调试地址"
+    } else {
+        "仅允许 HTTPS 地址"
+    }
+    .to_owned())
 }
 
 async fn load_remote_registry(
@@ -390,15 +437,22 @@ async fn load_remote_registry(
     }
 
     let parsed = validate_store_url(registry_url)?;
-    let bytes = download_bounded(parsed, REGISTRY_TIMEOUT_SECS, MAX_REGISTRY_BYTES)
-        .await
-        .map_err(|error| {
-            if error.contains("HTTP 404") {
-                "远端未找到 registry.json（HTTP 404）：请确认仓库已推送 v* 标签并成功生成 GitHub Release（仓库源需指向 release 中的 registry.json）".to_owned()
-            } else {
-                error
-            }
-        })?;
+    let local_registry = is_loopback_store_url(&parsed);
+    let client = app.state::<AppState>().http.clone();
+    let bytes = download_bounded(
+        &client,
+        parsed,
+        REGISTRY_TIMEOUT_SECS,
+        MAX_REGISTRY_BYTES,
+    )
+    .await
+    .map_err(|error| {
+        if error.contains("HTTP 404") {
+            "远端未找到 registry.json（HTTP 404）：请确认仓库已推送 v* 标签并成功生成 GitHub Release（仓库源需指向 release 中的 registry.json）".to_owned()
+        } else {
+            error
+        }
+    })?;
     let trimmed_bytes = bytes
         .iter()
         .position(|b| !b.is_ascii_whitespace())
@@ -425,6 +479,10 @@ async fn load_remote_registry(
     registry
         .plugins
         .retain(|entry| seen.insert(entry.release.id.clone()));
+    // Only a local development registry can supply loopback HTTP icons.
+    for entry in &mut registry.plugins {
+        entry.icon_url = sanitize_remote_icon_url(entry.icon_url.as_deref(), local_registry);
+    }
     let registry = Arc::new(registry);
     {
         let state = app.state::<AppState>();
@@ -441,56 +499,49 @@ async fn load_remote_registry(
 }
 
 async fn download_bounded(
-    url: Url,
+    client: &reqwest::Client,
+    mut url: Url,
     timeout_secs: u64,
     max_bytes: usize,
 ) -> Result<Vec<u8>, String> {
-    let redirect_policy = reqwest::redirect::Policy::custom(|attempt| {
-        if attempt.previous().len() >= MAX_REDIRECTS {
-            attempt.error("重定向次数过多")
-        } else if !is_allowed_store_url(attempt.url()) {
-            attempt.error("重定向目标协议不受支持（禁止降级为非安全 HTTP）")
-        } else {
-            attempt.follow()
+    let mut redirects = Redirects::new(timeout_secs, MAX_REDIRECTS);
+    loop {
+        let mut response = client
+            .get(url.clone())
+            .timeout(redirects.timeout()?)
+            .send()
+            .await
+            .map_err(|error| format!("拉取远端资源失败：{error}"))?;
+
+        if let Some(next_url) = redirects.next_url(&response)? {
+            validate_store_transition(&url, &next_url)?;
+            url = next_url;
+            continue;
         }
-    });
 
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(timeout_secs))
-        .user_agent(concat!("Tao/", env!("CARGO_PKG_VERSION")))
-        .redirect(redirect_policy)
-        .build()
-        .map_err(|error| format!("网络客户端初始化失败：{error}"))?;
-
-    let mut response = client
-        .get(url)
-        .send()
-        .await
-        .map_err(|error| format!("拉取远端资源失败：{error}"))?;
-
-    if !response.status().is_success() {
-        return Err(format!(
-            "远端服务器返回错误状态：HTTP {}",
-            response.status().as_u16()
-        ));
-    }
-
-    let mut out = Vec::new();
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|error| format!("读取远端响应流失败：{error}"))?
-    {
-        if out.len().saturating_add(chunk.len()) > max_bytes {
+        if !response.status().is_success() {
             return Err(format!(
-                "远端文件体积超过限制（上限 {} MB）",
-                max_bytes / (1024 * 1024)
+                "远端服务器返回错误状态：HTTP {}",
+                response.status().as_u16()
             ));
         }
-        out.extend_from_slice(&chunk);
-    }
 
-    Ok(out)
+        let mut out = Vec::new();
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|error| format!("读取远端响应流失败：{error}"))?
+        {
+            if out.len().saturating_add(chunk.len()) > max_bytes {
+                return Err(format!(
+                    "远端文件体积超过限制（上限 {} MB）",
+                    max_bytes / (1024 * 1024)
+                ));
+            }
+            out.extend_from_slice(&chunk);
+        }
+        return Ok(out);
+    }
 }
 
 fn build_store_items(
@@ -536,7 +587,6 @@ fn build_store_items(
                 .category
                 .clone()
                 .unwrap_or_else(|| "工具".to_owned()),
-            homepage: manifest.homepage.clone(),
             keywords: manifest.keywords.clone(),
             permission_reasons: manifest.permission_reasons.clone(),
             icon_url: plugin.icon_url.clone(),
@@ -612,7 +662,6 @@ fn build_single_store_item(
             .clone()
             .filter(|cat| !cat.trim().is_empty())
             .unwrap_or_else(|| "工具".to_owned()),
-        homepage: entry.homepage.clone(),
         keywords: entry.keywords.clone(),
         permission_reasons: entry.permission_reasons.clone(),
         icon_url,
@@ -705,7 +754,6 @@ mod tests {
             description: String::new(),
             author: "Tao".to_owned(),
             category: Some("效率".to_owned()),
-            homepage: None,
             keywords: vec![],
             permission_reasons: HashMap::new(),
             icon_url: None,
@@ -766,5 +814,124 @@ mod tests {
         let pinned =
             "https://github.com/DongXiaojian/tao-plugins/releases/download/v0.2.0/registry.json";
         assert_eq!(normalize_registry_url(pinned).unwrap().as_str(), pinned);
+    }
+
+    #[test]
+    fn network_store_follows_redirects_and_bounds_the_body() {
+        use crate::http::tests::{OK, serve};
+        tauri::async_runtime::block_on(async {
+            let (client, url, server) = serve(&[
+                "307 Temporary Redirect\r\nLocation: /package\r\nContent-Length: 0\r\n\r\n",
+                OK,
+            ])
+            .await;
+            let result = download_bounded(&client, url, 3, 4).await;
+            if cfg!(debug_assertions) {
+                assert_eq!(result.unwrap(), b"done");
+                assert!(server.await.unwrap()[1].starts_with("GET /package "));
+            } else {
+                assert!(result.is_err());
+                server.abort();
+            }
+            let (client, url, server) = serve(&[OK]).await;
+            assert!(
+                download_bounded(&client, url, 3, 3)
+                    .await
+                    .unwrap_err()
+                    .contains("超过限制")
+            );
+            server.await.unwrap();
+        });
+    }
+
+    #[test]
+    fn remote_store_resources_cannot_be_local_or_unspecified() {
+        let registry = Url::parse("https://example.org/registry.json").unwrap();
+        for host in [
+            "127.0.0.1",
+            "127.0.0.2",
+            "[::1]",
+            "0.0.0.0",
+            "[::]",
+            "localhost.",
+            "dev.localhost",
+            "dev.localhost.",
+            "[::ffff:127.0.0.1]",
+            "[::ffff:0.0.0.0]",
+        ] {
+            let url = Url::parse(&format!("https://{host}/plugin")).unwrap();
+            assert!(is_loopback_store_url(&url));
+            assert!(validate_store_transition(&registry, &url).is_err());
+            assert!(sanitize_remote_icon_url(Some(url.as_str()), false).is_none());
+        }
+        for host in [
+            "127.0.0.2",
+            "dev.localhost",
+            "localhost.",
+            "[::]",
+            "0.0.0.0",
+        ] {
+            assert!(validate_store_url(&format!("http://{host}/registry.json")).is_err());
+        }
+        for host in ["0.0.0.0", "[::]", "[::ffff:0.0.0.0]"] {
+            assert!(validate_store_url(&format!("https://{host}/registry.json")).is_err());
+        }
+        assert_eq!(
+            validate_store_url("http://[::1]:8080/index.json").is_ok(),
+            cfg!(debug_assertions)
+        );
+        let error = validate_store_url("http://example.org").unwrap_err();
+        assert_eq!(error.contains("调试"), cfg!(debug_assertions));
+    }
+
+    #[test]
+    fn store_urls_require_https_except_loopback_in_debug() {
+        assert!(is_allowed_store_url(
+            &Url::parse("https://example.com/registry.json").unwrap()
+        ));
+        assert!(!is_allowed_store_url(
+            &Url::parse("http://example.com/registry.json").unwrap()
+        ));
+        assert!(!is_allowed_store_url(
+            &Url::parse("file:///etc/passwd").unwrap()
+        ));
+        let loopback = is_allowed_store_url(&Url::parse("http://127.0.0.1:8000/r.json").unwrap());
+        assert_eq!(loopback, cfg!(debug_assertions));
+        assert!(is_loopback_store_url(
+            &Url::parse("http://localhost:8000/r.json").unwrap()
+        ));
+        assert!(!is_loopback_store_url(
+            &Url::parse("https://example.com/r.json").unwrap()
+        ));
+    }
+
+    #[test]
+    fn remote_store_icons_must_use_https() {
+        assert_eq!(
+            sanitize_remote_icon_url(Some("https://cdn.example.com/icon.png"), false).as_deref(),
+            Some("https://cdn.example.com/icon.png")
+        );
+        assert_eq!(
+            sanitize_remote_icon_url(Some("http://127.0.0.1:8080/icon.png"), false),
+            None
+        );
+        assert_eq!(
+            sanitize_remote_icon_url(Some("javascript:alert(1)"), true),
+            None
+        );
+        assert_eq!(sanitize_remote_icon_url(None, false), None);
+        assert_eq!(
+            sanitize_remote_icon_url(Some("http://example.com/icon.png"), true),
+            None
+        );
+        for host in ["localhost", "127.0.0.1", "[::1]"] {
+            let url = Url::parse(&format!("http://{host}:8080/registry.json")).unwrap();
+            let icon = url.join("icon.png").unwrap();
+            assert_eq!(
+                sanitize_remote_icon_url(Some(icon.as_str()), is_loopback_store_url(&url))
+                    .as_deref(),
+                cfg!(debug_assertions).then_some(icon.as_str())
+            );
+        }
     }
 }

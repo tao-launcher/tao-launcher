@@ -1,8 +1,7 @@
 # Tao 开发、构建与发布手册
 
-- 状态：v1 计划；工程尚未初始化
-- 目标：从现有 `docs/` 规划状态，走到可签名、可公证、可自动更新的 macOS 应用
-- 版本相关：Tauri v2 的配置字段与 CLI 参数以其当前稳定版 schema/`--help` 为准；M0 时锁定版本并更新本文
+- 状态：当前通过 GitHub Actions 自动构建并发布临时签名（ad hoc）的通用 macOS DMG 与源码 ZIP；Developer ID 签名、公证与自动更新待接入。
+- 版本相关：具体配置以仓库中的 `apps/desktop/src-tauri/tauri.conf.json`、`rust-toolchain.toml` 与 `.github/workflows/` 为准。
 
 ---
 
@@ -26,246 +25,7 @@ rustup target add aarch64-apple-darwin x86_64-apple-darwin
 
 ---
 
-## 2. 初始化仓库
-
-当前目录已有 `docs/`。推荐 monorepo：
-
-```bash
-cd /path/to/tao-launcher
-git init
-mkdir -p apps crates packages plugins/examples
-
-cd apps
-pnpm create tauri-app@latest desktop --template vue-ts --manager pnpm
-# 若 CLI 参数有变化，按交互提示选择：TypeScript / Vue / pnpm
-cd ..
-```
-
-目标结构（详见 [architecture.md](architecture.md)）：
-
-```
-tao-launcher/
-├── apps/desktop/
-│   ├── package.json        # @tao/desktop
-│   ├── src/                # Vue
-│   └── src-tauri/          # crate: tao-desktop, bin: tao
-├── crates/
-│   ├── tao-core/
-│   ├── tao-search/
-│   ├── tao-platform/
-│   └── tao-plugin-host/
-├── packages/plugin-sdk/
-├── plugins/examples/
-├── pnpm-workspace.yaml
-├── Cargo.toml
-├── rust-toolchain.toml
-└── .github/workflows/
-```
-
-### 2.1 根目录 workspace
-
-`pnpm-workspace.yaml`：
-
-```yaml
-packages:
-  - "apps/*"
-  - "packages/*"
-```
-
-根 `package.json`（私有）：
-
-```json
-{
-  "name": "tao",
-  "private": true,
-  "packageManager": "pnpm@9.12.0",
-  "scripts": {
-    "dev": "pnpm --filter @tao/desktop tauri dev",
-    "build": "pnpm --filter @tao/desktop tauri build",
-    "lint": "pnpm -r --if-present lint",
-    "test": "pnpm -r --if-present test"
-  }
-}
-```
-
-`apps/desktop/package.json` 的 `name` 改为 `@tao/desktop`。
-
-根 `Cargo.toml`：
-
-```toml
-[workspace]
-members = [
-  "apps/desktop/src-tauri",
-  "crates/*",
-]
-resolver = "2"
-```
-
-`rust-toolchain.toml`：
-
-```toml
-[toolchain]
-channel = "stable"
-components = ["rustfmt", "clippy"]
-targets = ["aarch64-apple-darwin", "x86_64-apple-darwin"]
-```
-
-`.gitignore` 至少包含：
-
-```
-node_modules/
-dist/
-target/
-.DS_Store
-*.local
-.env
-.env.*
-!.env.example
-```
-
-### 2.2 命名
-
-- `src-tauri/Cargo.toml`：`[package] name = "tao-desktop"`；`[[bin]] name = "tao"`。
-- 不要把 crate 命名为 `tao`（与 Tauri 的窗口库重名）。
-- Bundle identifier：使用你控制的反向域名，例如 `app.<your-domain>.tao`；发布前确定，之后不要随意更改（影响 TCC、更新、钥匙串）。
-
----
-
-## 3. Tauri 配置基线
-
-`apps/desktop/src-tauri/tauri.conf.json` 的关键片段（字段以当前 v2 schema 为准）：
-
-```jsonc
-{
-  "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Tao",
-  "version": "0.1.0",
-  "identifier": "app.example.tao",
-  "build": {
-    "beforeDevCommand": "pnpm dev",
-    "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": "pnpm build",
-    "frontendDist": "../dist"
-  },
-  "app": {
-    "windows": [
-      {
-        "label": "main",
-        "title": "Tao",
-        "width": 760,
-        "height": 520,
-        "resizable": false,
-        "decorations": false,
-        "transparent": false,
-        "visible": false,
-        "alwaysOnTop": true,
-        "skipTaskbar": true,
-        "focus": false
-      }
-    ],
-    "security": {
-      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' ipc: http://ipc.localhost; font-src 'self'; object-src 'none'"
-    }
-  },
-  "bundle": {
-    "active": true,
-    "targets": ["dmg"],
-    "category": "Productivity",
-    "icon": [
-      "icons/32x32.png",
-      "icons/128x128.png",
-      "icons/128x128@2x.png",
-      "icons/icon.icns"
-    ],
-    "createUpdaterArtifacts": true,
-    "macOS": {
-      "minimumSystemVersion": "14.0",
-      "hardenedRuntime": true,
-      "infoPlist": "Info.plist",
-      "entitlements": "Entitlements.plist"
-    }
-  },
-  "plugins": {
-    "updater": {
-      "endpoints": [
-        "https://updates.example.com/tao/latest.json"
-      ],
-      "pubkey": "REPLACE_WITH_TAURI_UPDATER_PUBLIC_KEY"
-    }
-  }
-}
-```
-
-说明：
-
-- `visible: false` + 运行时预热；窗口由 Rust 在启动时创建/显示，具体以 M0 spike 为准。
-- `transparent: false` 为默认；毛玻璃作为可选设置，不在首版主路径。
-- CSP 需要允许 Tauri IPC；实际值以 Tauri 模板为准，不要过度放宽。
-- `infoPlist` 中设置 `LSUIElement`（无 Dock 图标）。
-- Bundle identifier 不要使用 `app.example.tao` 发布；仅占位。
-
-`apps/desktop/src-tauri/Info.plist` 最小内容：
-
-```xml
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>LSUIElement</key>
-  <true/>
-</dict>
-</plist>
-```
-
-如使用 Apple Events 才需要 `NSAppleEventsUsageDescription`；v1 默认不用自动化，保持最小权限。
-
-`Entitlements.plist`：先用最小集合；暂不需要额外能力时可以不配置 `entitlements` 字段，使用 Tauri 默认。若显式提供，最小内容：
-
-```xml
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict/>
-</plist>
-```
-
-不要提前加 JIT / 无签名内存等宽泛权限；具体以 Tauri 默认模板与公证结果为准。若未来启用 App Sandbox，需要重新设计文件/剪贴板/网络权限。
-
-### 3.1 Capabilities（Tauri v2）
-
-`src-tauri/capabilities/default.json` 只开放实际需要的权限：
-
-```jsonc
-{
-  "identifier": "default",
-  "windows": ["main"],
-  "permissions": [
-    "core:default",
-    "global-shortcut:default",
-    "autostart:default",
-    "notification:default",
-    "dialog:default",
-    "updater:default"
-  ]
-}
-```
-
-自定义命令的权限由 Rust 侧校验；Tauri capability 只是第一层。插件 iframe 不直接持有 Tauri 权限。
-
-### 3.2 官方插件（按需）
-
-```bash
-pnpm --filter @tao/desktop add @tauri-apps/plugin-global-shortcut @tauri-apps/plugin-autostart \
-  @tauri-apps/plugin-single-instance @tauri-apps/plugin-updater @tauri-apps/plugin-notification \
-  @tauri-apps/plugin-dialog
-# Rust 侧对应 cargo add tauri-plugin-...（在 src-tauri/Cargo.toml）
-```
-
-版本必须与 Tauri v2 对齐；M0 锁定。
-
----
-
-## 4. 本地开发
+## 2. 本地开发
 
 ```bash
 pnpm install
@@ -273,31 +33,28 @@ cargo fetch
 
 # 前端 + Tauri 联调
 pnpm dev                 # 根脚本 → pnpm --filter @tao/desktop tauri dev
-# 或
-cd apps/desktop && pnpm tauri dev
 ```
 
 调试：
 
-- Rust 日志：`RUST_LOG=tao=debug,tao_search=debug pnpm tauri dev`。
-- 前端：Tauri 开发模式打开 Web Inspector；Vue Devtools 可用。
-- 性能：前端 `performance.mark`；Rust `tracing` span；Instruments（Time Profiler / Allocations）。
-- 插件：设置 → 开发者 → 载入本地插件；开发模式启用 Web Inspector 与「重载插件」。
+- 前端：Tauri 开发模式打开 Web Inspector。
+- 插件：修改内置示例后通过「重载插件」刷新；`TAO_DEV_SHOW=1` 可在启动时直接显示面板，`TAO_DEV_KEEP_OPEN=1` 可阻止失焦自动隐藏。
 
-常用检查：
+常用检查（与 `.github/workflows/ci.yml` 一致）：
 
 ```bash
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-pnpm -r lint
-pnpm -r test
+pnpm --filter @tao/plugin-sdk build
+pnpm --filter @tao/plugin-sdk check:example
+pnpm --filter @tao/desktop test
 pnpm --filter @tao/desktop build
 ```
 
 ---
 
-## 5. 构建
+## 3. 构建
 
 开发构建：
 
@@ -335,9 +92,9 @@ target/universal-apple-darwin/release/bundle/
 
 ---
 
-## 6. 签名、公证与 DMG
+## 4. 签名、公证与 DMG
 
-### 6.1 证书
+### 4.1 证书
 
 需要 Apple Developer Program 的 **Developer ID Application** 证书（不是 Mac App Distribution，除非上架 App Store）。
 
@@ -348,7 +105,7 @@ security find-identity -v -p codesigning
 
 CI 使用 base64 的 `.p12` 或导入临时 keychain；不要提交证书到仓库。
 
-### 6.2 Tauri 自动签名/公证（推荐）
+### 4.2 Tauri 自动签名/公证（推荐）
 
 构建时提供环境变量，Tauri bundler 会签名并尝试公证：
 
@@ -380,7 +137,7 @@ codesign --verify --deep --strict --verbose=2 Tao.app
 spctl -a -vvv -t exec Tao.app
 ```
 
-### 6.3 手动公证（Tauri 自动公证失败时）
+### 4.3 手动公证（Tauri 自动公证失败时）
 
 ```bash
 xcrun notarytool store-credentials "tao-notary" \
@@ -398,7 +155,7 @@ spctl -a -vvv -t install Tao_0.1.0_universal.dmg
 
 如果提交的是 `.app`，公证后对 `.app` 做 `stapler staple`，再打包 DMG；DMG 本身也需要签名/公证（按你的流水线选择一种一致性做法）。
 
-### 6.4 验收
+### 4.4 验收
 
 - 在**干净** macOS（无开发证书、未运行过 Tao）上安装。
 - 首次启动不触发 Gatekeeper 阻止；系统设置隐私页出现 Tao。
@@ -408,9 +165,9 @@ spctl -a -vvv -t install Tao_0.1.0_universal.dmg
 
 ---
 
-## 7. 自动更新
+## 5. 自动更新
 
-### 7.1 生成密钥
+### 5.1 生成密钥
 
 ```bash
 pnpm tauri signer generate -w ~/.tao/updater.key
@@ -420,7 +177,7 @@ pnpm tauri signer generate -w ~/.tao/updater.key
 - 私钥与密码只放 CI secrets / 本地钥匙串，永不入库。
 - 密钥丢失将导致老版本无法验证新更新；备份离线保存。
 
-### 7.2 更新产物与 latest.json
+### 5.2 更新产物与 latest.json
 
 Tauri 会生成更新包与 `.sig`（文件名以实际输出为准）。`latest.json` 示例：
 
@@ -451,19 +208,19 @@ Tauri 会生成更新包与 `.sig`（文件名以实际输出为准）。`latest
 - 版本号必须单调递增；客户端拒绝降级。
 - 发布前用旧版本实际升级一次，确认签名、权限、数据迁移、TCC 状态。
 
-### 7.3 更新流程
+### 5.3 更新流程
 
 菜单栏「检查更新…」或启动后静默检查（可关）。下载 → 验签 → 安装 → 重启。失败保留当前版本并提示；不阻塞使用。
 
 ---
 
-## 8. GitHub Actions
+## 6. GitHub Actions
 
-### 8.1 检查
+### 6.1 检查
 
 [CI 工作流](../.github/workflows/ci.yml) 在拉取请求中运行，也由[发布工作流](../.github/workflows/release.yml) 调用。它检查 Rust 格式、Clippy、工作区测试、插件 SDK 与示例的一致性、前端测试和生产构建。拉取请求只执行检查。
 
-### 8.2 自动发布
+### 6.2 自动发布
 
 推送到 `master` 或推送与 `apps/desktop/src-tauri/tauri.conf.json` 版本匹配的 `v*` 标签时，检查通过后会在 macOS 上构建并自动公开发布。以 `0.4.3` 为例，工作流上传两个文件。
 
@@ -478,7 +235,7 @@ Tauri 会生成更新包与 `.sig`（文件名以实际输出为准）。`latest
 - 手动推送的版本标签必须与应用版本一致。重复运行时会核对已有 Release 的公开状态和附件，避免重复上传。
 - 安装包使用 ad hoc 临时签名，尚未接入 Developer ID 和 Apple 公证。发布所需的 GitHub 令牌由 Actions 提供。
 
-### 8.3 后续接入 Developer ID、公证和自动更新时可用的 Secrets
+### 6.3 后续接入 Developer ID、公证和自动更新时可用的 Secrets
 
 | Secret | 说明 |
 |---|---|
@@ -491,7 +248,7 @@ Tauri 会生成更新包与 `.sig`（文件名以实际输出为准）。`latest
 
 ---
 
-## 9. 后续正式签名与自动更新的发布清单
+## 7. 后续正式签名与自动更新的发布清单
 
 1. **版本**：更新 `tauri.conf.json`、`apps/desktop/package.json`、工作区 crate 版本；写 `CHANGELOG.md`。
 2. **冻结**：合并 release 分支；CI 绿。
@@ -512,7 +269,7 @@ Tauri 会生成更新包与 `.sig`（文件名以实际输出为准）。`latest
 
 ---
 
-## 10. 常见问题
+## 8. 常见问题
 
 | 现象 | 排查 |
 |---|---|
@@ -529,7 +286,7 @@ Tauri 会生成更新包与 `.sig`（文件名以实际输出为准）。`latest
 
 ---
 
-## 11. 安全与合规清单
+## 9. 安全与合规清单
 
 - 不提交证书、私钥、公证密码、更新私钥。
 - 不在日志中记录剪贴板内容/查询全文。
@@ -541,9 +298,9 @@ Tauri 会生成更新包与 `.sig`（文件名以实际输出为准）。`latest
 
 ---
 
-## 12. 参考
+## 10. 参考
 
 - Tauri v2 文档：https://v2.tauri.app/
 - Tauri Updater：https://v2.tauri.app/plugin/updater/
 - Apple Notarization：`xcrun notarytool --help`
-- 架构与插件规范：`docs/architecture.md`、`docs/plugin-system.md`
+- 实现状态与插件规范：[implementation-status.md](implementation-status.md)、[plugin-system.md](plugin-system.md)

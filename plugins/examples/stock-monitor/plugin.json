@@ -51,13 +51,13 @@
     },
     {
       "type": "regex",
-      "pattern": "^(?i)(?:\\$[a-z]{1,6}(?:\\.[a-z])?|[a-z]{1,5}\\.us)$",
-      "label": "查询美股 / 加密行情"
+      "pattern": "^(?i)(?:\\$?(?:btc|eth|bnb|xrp|doge|ltc|trx|shib|pepe|bch|avax|sui)(?:usdt?)?|\\$(?:sol|link|dot|uni|ton|ada|near|apt|tao|arb|op|aave|usdt|busd)|(?:sol|link|dot|uni|ton|ada|near|apt|tao|arb|op|aave|\\$[a-z]{2,10})usdt?|\\$?[a-z0-9]{2,10}(?:[-/](?:usdt?|busd)|\\.crypto))$",
+      "label": "查询加密货币实时行情"
     },
     {
       "type": "regex",
-      "pattern": "^(?i)(?:(?:btc|eth|sol|bnb|xrp|doge|ada|avax|ton|sui|link|dot|ltc|trx|shib|pepe|bch|uni)(?:[-/]?usdt?|\\.crypto)?|[a-z0-9]{2,10}(?:/usdt|-usdt|\\.crypto))$",
-      "label": "查询加密货币实时行情"
+      "pattern": "^(?i)(?:\\$[a-z]{1,10}(?:\\.[a-z])?|[a-z]{1,5}\\.us)$",
+      "label": "查询美股实时行情"
     }
   ],
   "permissions": ["storage", "clipboard.write", "network"],

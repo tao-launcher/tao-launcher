@@ -1,15 +1,15 @@
-use std::sync::RwLock;
+use std::sync::{Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use tao_platform::{clipboard_change_count, read_clipboard_change};
 use tauri::{
-    AppHandle, Emitter, Manager,
+    AppHandle, Manager,
     menu::{Menu, MenuItem},
     tray::TrayIconBuilder,
 };
 
 use crate::db::StorageDb;
-use crate::panel::show_panel;
+use crate::panel::{PanelTarget, show_panel};
 use crate::settings::AppSettings;
 use crate::state::{
     AppState, ClipboardHistory, MAX_CLIPBOARD_TEXT_BYTES, initialize_app_index, refresh_app_index,
@@ -34,19 +34,10 @@ pub fn build_tray(app: &mut tauri::App) -> tauri::Result<()> {
         .icon_as_template(true)
         .menu(&menu)
         .on_menu_event(|app, event| match event.id.as_ref() {
-            "open" => show_panel(app),
-            "clipboard" => {
-                show_panel(app);
-                let _ = app.emit("panel:scope", "clipboard");
-            }
-            "store" => {
-                show_panel(app);
-                let _ = app.emit("panel:store", ());
-            }
-            "settings" => {
-                show_panel(app);
-                let _ = app.emit("panel:settings", ());
-            }
+            "open" => show_panel(app, PanelTarget::Current),
+            "clipboard" => show_panel(app, PanelTarget::Clipboard),
+            "store" => show_panel(app, PanelTarget::Store),
+            "settings" => show_panel(app, PanelTarget::Settings),
             "reindex" => {
                 let handle = app.clone();
                 std::thread::spawn(move || refresh_app_index(&handle));
@@ -92,6 +83,7 @@ fn clipboard_watcher(app: AppHandle) {
         if let Err(error) = poll_clipboard(
             &state.clipboard,
             &state.settings,
+            &state.settings_update,
             &state.db,
             pruning,
             clipboard_change_count,
@@ -107,6 +99,7 @@ fn clipboard_watcher(app: AppHandle) {
 fn poll_clipboard(
     clipboard: &RwLock<ClipboardHistory>,
     settings: &RwLock<AppSettings>,
+    settings_update: &Mutex<()>,
     db: &StorageDb,
     pruning: bool,
     change_count: impl FnOnce() -> isize,
@@ -127,6 +120,9 @@ fn poll_clipboard(
     } else {
         None
     };
+    // A limits change commits SQLite, the history and the new settings in
+    // sequence. Never insert with the old cap between those steps.
+    let _mutation = settings_update.lock().map_err(|_| "设置状态锁不可用")?;
     let settings = settings.read().map_err(|_| "设置状态不可用")?;
     let mut history = clipboard.write().map_err(|_| "剪贴板不可用")?;
     // A clear or resume may have advanced the cursor while this poll was in flight.
@@ -147,6 +143,62 @@ mod tests {
     use std::path::Path;
 
     #[test]
+    fn in_flight_copy_observes_the_committed_cap_in_memory_and_on_disk() {
+        let db = StorageDb::open(Path::new(":memory:")).unwrap();
+        let settings = RwLock::new(AppSettings::default());
+        let mutation = Mutex::new(());
+        let now = tao_core::now_secs();
+        let old = settings.read().unwrap().clip_limits(now);
+        let mut items = Vec::new();
+        for i in 0..210 {
+            db.update_clipboard(&mut items, Some(i.to_string()), now, old)
+                .unwrap();
+        }
+        let history = RwLock::new(ClipboardHistory {
+            items,
+            last_change: 1,
+        });
+        let (sampled, ready) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            let guard = mutation.lock().unwrap();
+            scope.spawn(|| {
+                poll_clipboard(
+                    &history,
+                    &settings,
+                    &mutation,
+                    &db,
+                    false,
+                    || 2,
+                    |_| {
+                        sampled.send(()).unwrap();
+                        Some("new".into())
+                    },
+                )
+                .unwrap();
+            });
+            ready.recv().unwrap();
+            let mut next = settings.read().unwrap().clone();
+            next.clipboard_max_items = 200;
+            let limits = next.clip_limits(now);
+            db.save_settings("{}", None, Some(limits)).unwrap();
+            limits.apply(&mut history.write().unwrap().items);
+            *settings.write().unwrap() = next;
+            drop(guard);
+        });
+        let persisted = db.load_clipboard(old).unwrap();
+        assert_eq!(persisted.len(), 200);
+        let history = history.read().unwrap();
+        assert_eq!(history.items[0].text.as_ref(), "new");
+        assert!(
+            history
+                .items
+                .iter()
+                .map(|item| item.id)
+                .eq(persisted.iter().map(|item| item.id))
+        );
+    }
+
+    #[test]
     fn resume_and_clear_exclude_unsampled_and_in_flight_copies() {
         let db = StorageDb::open(Path::new(":memory:")).unwrap();
         let settings = RwLock::new(AppSettings {
@@ -157,8 +209,9 @@ mod tests {
             items: vec![],
             last_change: 1,
         });
+        let mutation = Mutex::new(());
         let poll = |change, read: &dyn Fn(isize) -> Option<String>| {
-            poll_clipboard(&history, &settings, &db, false, || change, read).unwrap()
+            poll_clipboard(&history, &settings, &mutation, &db, false, || change, read).unwrap()
         };
         let no_read = |_: isize| panic!("should not read pasteboard text");
         poll(2, &no_read);
@@ -180,6 +233,9 @@ mod tests {
         assert!(history.read().unwrap().items.is_empty());
         assert!(db.load_clipboard(limits).unwrap().is_empty());
         poll(6, &|_| Some("after clear".into()));
-        assert_eq!(db.load_clipboard(limits).unwrap()[0].text, "after clear");
+        assert_eq!(
+            db.load_clipboard(limits).unwrap()[0].text.as_ref(),
+            "after clear"
+        );
     }
 }

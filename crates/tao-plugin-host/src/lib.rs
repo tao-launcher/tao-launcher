@@ -3,12 +3,12 @@
 
 mod matcher;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use tao_core::{ResultItem, ResultKind};
+use tao_core::{ResultItem, ResultKind, Scope};
 use tao_search::{SearchTerms, normalize_query};
 use url::Url;
 
@@ -97,6 +97,43 @@ pub struct PluginRegistry {
     sources: HashMap<String, Vec<PathBuf>>,
 }
 
+struct PluginHit<'a> {
+    plugin: &'a InstalledPlugin,
+    score: f64,
+    matched: Option<matcher::IntentMatchOutcome<'a>>,
+}
+
+impl PluginHit<'_> {
+    fn into_result(self) -> ResultItem {
+        let manifest = &self.plugin.manifest;
+        let (subtitle, hint, match_type) = match self.matched {
+            Some(hit) => (
+                format!("智能推荐 · {}", hit.label),
+                "带入输入 ↩",
+                Some(hit.match_type.to_owned()),
+            ),
+            None => {
+                let description = if manifest.description.is_empty() {
+                    format!("插件 · v{}", manifest.version)
+                } else {
+                    manifest.description.clone()
+                };
+                (description, "进入 ↩", None)
+            }
+        };
+        ResultItem {
+            id: format!("plugin:{}", manifest.id),
+            kind: ResultKind::Plugin,
+            title: manifest.name.clone(),
+            subtitle,
+            hint: hint.to_owned(),
+            icon: self.plugin.icon_url.clone(),
+            score: self.score,
+            match_type,
+        }
+    }
+}
+
 impl PluginRegistry {
     pub fn load(root: &Path) -> Self {
         Self::load_from_roots(&[root.to_path_buf()])
@@ -145,100 +182,76 @@ impl PluginRegistry {
         self.plugins.iter().find(|plugin| plugin.manifest.id == id)
     }
 
-    pub fn search(&self, query: &str, allow_empty: bool, limit: usize) -> Vec<ResultItem> {
-        let query = normalize_query(query);
-        if query.is_empty() && !allow_empty {
+    /// Keep direct hits in keyword order and add up to four content matches.
+    /// Weak intents only apply when no earlier source or plugin matched by name.
+    pub fn search(
+        &self,
+        query: &str,
+        scope: Scope,
+        smart_inference: bool,
+        allow_weak: bool,
+    ) -> Vec<ResultItem> {
+        let normalized = normalize_query(query);
+        let plugin_scope = scope == Scope::Plugins;
+        if normalized.is_empty() && !plugin_scope {
             return Vec::new();
         }
 
-        let mut matches: Vec<ResultItem> = self
+        let mut direct: Vec<_> = self
             .plugins
             .iter()
             .filter_map(|plugin| {
-                let score = if query.is_empty() {
+                let score = if normalized.is_empty() {
                     300.0
                 } else {
                     plugin
                         .terms
-                        .score(&query, |score| (score - 40.0).max(260.0))?
+                        .score(&normalized, |score| (score - 40.0).max(260.0))?
                 };
-
-                let subtitle = if plugin.manifest.description.is_empty() {
-                    format!("插件 · v{}", plugin.manifest.version)
-                } else {
-                    plugin.manifest.description.clone()
-                };
-
-                Some(ResultItem {
-                    id: format!("plugin:{}", plugin.manifest.id),
-                    kind: ResultKind::Plugin,
-                    title: plugin.manifest.name.clone(),
-                    subtitle,
-                    hint: "进入 ↩".to_owned(),
-                    icon: plugin.icon_url.clone(),
+                Some(PluginHit {
+                    plugin,
                     score,
-                    match_type: None,
+                    matched: None,
                 })
             })
             .collect();
+        // Stable sorts preserve the registry's name order on tied scores.
+        direct.sort_by(|a, b| b.score.total_cmp(&a.score));
+        direct.truncate(if plugin_scope { 20 } else { 6 });
 
-        matches.sort_by(|left, right| {
-            right
-                .score
-                .partial_cmp(&left.score)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| left.title.cmp(&right.title))
-        });
-        matches.truncate(limit);
-        matches
-    }
-
-    /// Infer the most relevant installed plugins for a content query (such as a
-    /// math expression, JSON payload, IP/CIDR block, URL, color, or English text
-    /// when `allow_weak` is true). Plugins already listed in `excluded_ids` are
-    /// skipped to avoid duplicate rows.
-    pub fn infer(
-        &self,
-        query: &str,
-        allow_weak: bool,
-        excluded_ids: &HashSet<String>,
-        limit: usize,
-    ) -> Vec<ResultItem> {
-        let trimmed = query.trim();
-        if trimmed.is_empty() || limit == 0 {
-            return Vec::new();
+        let mut extra = Vec::new();
+        if smart_inference && !normalized.is_empty() {
+            let detected = matcher::DetectedIntents::detect(query, allow_weak && direct.is_empty());
+            for plugin in &self.plugins {
+                let Some(hit) = plugin.matcher.evaluate(&detected) else {
+                    continue;
+                };
+                if let Some(row) = direct
+                    .iter_mut()
+                    .find(|row| row.plugin.manifest.id == plugin.manifest.id)
+                {
+                    // Only explicit rules can attach input to a keyword hit.
+                    if !plugin.manifest.matches.is_empty() {
+                        row.score = row.score.max(hit.score);
+                        row.matched = Some(hit);
+                    }
+                } else {
+                    extra.push(PluginHit {
+                        plugin,
+                        score: hit.score,
+                        matched: Some(hit),
+                    });
+                }
+            }
+            // A direct hit may match a rule below the recommendation cutoff.
+            extra.sort_by(|a, b| b.score.total_cmp(&a.score));
+            extra.truncate(4);
         }
-
-        let detected = matcher::DetectedIntents::detect(trimmed, allow_weak);
-
-        let mut inferred: Vec<ResultItem> = self
-            .plugins
-            .iter()
-            .filter(|plugin| !excluded_ids.contains(&plugin.manifest.id))
-            .filter_map(|plugin| {
-                let outcome = plugin.matcher.evaluate(&detected)?;
-                Some(ResultItem {
-                    id: format!("plugin:{}", plugin.manifest.id),
-                    kind: ResultKind::Plugin,
-                    title: plugin.manifest.name.clone(),
-                    subtitle: format!("智能推荐 · {}", outcome.label),
-                    hint: "带入输入 ↩".to_owned(),
-                    icon: plugin.icon_url.clone(),
-                    score: outcome.score,
-                    match_type: Some(outcome.match_type),
-                })
-            })
-            .collect();
-
-        inferred.sort_by(|left, right| {
-            right
-                .score
-                .partial_cmp(&left.score)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| left.title.cmp(&right.title))
-        });
-        inferred.truncate(limit);
-        inferred
+        extra
+            .into_iter()
+            .chain(direct)
+            .map(PluginHit::into_result)
+            .collect()
     }
 
     /// Resolve a relative asset path inside an installed plugin directory,
@@ -333,20 +346,20 @@ impl PluginRegistry {
     }
 }
 
+fn is_dev_http_url(url: &Url) -> bool {
+    cfg!(debug_assertions)
+        && url.scheme() == "http"
+        && matches!(url.host_str(), Some("localhost" | "127.0.0.1"))
+}
+
 pub fn is_allowed_network_scheme_and_host(url: &Url, allowlist: &[String]) -> bool {
+    if url.scheme() != "https" && !is_dev_http_url(url) {
+        return false;
+    }
     let Some(host) = url.host_str() else {
         return false;
     };
     let host_lower = host.to_ascii_lowercase();
-
-    match url.scheme() {
-        "https" => {}
-        "http"
-            if cfg!(debug_assertions)
-                && matches!(host_lower.as_str(), "localhost" | "127.0.0.1") => {}
-        _ => return false,
-    }
-
     allowlist
         .iter()
         .any(|pattern| domain_matches_pattern(&host_lower, pattern))
@@ -508,18 +521,8 @@ fn relative_url_path(rel: &Path) -> Option<String> {
 }
 
 fn resolve_dev_url(raw: Option<&str>) -> Option<String> {
-    if !cfg!(debug_assertions) {
-        return None;
-    }
-    let candidate = raw?.trim();
-    let parsed = Url::parse(candidate).ok()?;
-    if parsed.scheme() != "http" {
-        return None;
-    }
-    match parsed.host_str()? {
-        "localhost" | "127.0.0.1" => Some(parsed.to_string()),
-        _ => None,
-    }
+    let parsed = Url::parse(raw?.trim()).ok()?;
+    is_dev_http_url(&parsed).then(|| parsed.into())
 }
 
 pub fn valid_id(id: &str) -> bool {
@@ -533,14 +536,29 @@ pub fn valid_id(id: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tao_core::now_secs;
 
-    fn temp_plugin_root(tag: &str) -> PathBuf {
-        std::env::temp_dir().join(format!(
-            "tao-plugin-{tag}-{}-{}",
-            std::process::id(),
-            now_secs()
-        ))
+    #[test]
+    fn dev_urls_only_use_loopback_http_in_debug_builds() {
+        let allowed = ["localhost", "127.0.0.1", "[::1]", "example.com"].map(String::from);
+        for url in ["http://localhost:5173/", "http://127.0.0.1:8080/index.html"] {
+            assert_eq!(
+                resolve_dev_url(Some(url)).as_deref(),
+                cfg!(debug_assertions).then_some(url)
+            );
+            let parsed = Url::parse(url).unwrap();
+            assert_eq!(
+                is_allowed_network_scheme_and_host(&parsed, &allowed),
+                cfg!(debug_assertions)
+            );
+            assert!(!is_allowed_network_scheme_and_host(&parsed, &[]));
+        }
+        for url in ["http://example.com:5173/", "http://[::1]:5173/"] {
+            assert!(resolve_dev_url(Some(url)).is_none());
+            assert!(!is_allowed_network_scheme_and_host(
+                &Url::parse(url).unwrap(),
+                &allowed
+            ));
+        }
     }
 
     #[test]
@@ -553,7 +571,8 @@ mod tests {
 
     #[test]
     fn rejects_traversal_resolves_assets_and_supports_fuzzy_pinyin() {
-        let root = temp_plugin_root("traversal");
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
         let valid_dir = root.join("json");
         let bad_dir = root.join("evil");
         std::fs::create_dir_all(&valid_dir).unwrap();
@@ -568,7 +587,7 @@ mod tests {
               "version": "1.0.0",
               "entry": "index.html",
               "icon": "icon.svg",
-              "keywords": ["美化"],
+              "keywords": ["美化", "{}"],
               "permissions": ["clipboard.read", "network"],
               "networkAllow": ["api.example.com", "*.deepl.com"]
             }"#,
@@ -585,18 +604,25 @@ mod tests {
         )
         .unwrap();
 
-        let registry = PluginRegistry::load(&root);
+        let registry = PluginRegistry::load(root);
         assert_eq!(registry.len(), 1);
         assert!(registry.get("com.tao.evil").is_none());
 
         // Fuzzy pinyin & keyword search
-        let found = registry.search("gsh", false, 5);
+        let found = registry.search("gsh", Scope::All, false, false);
         assert_eq!(found.len(), 1);
         assert_eq!(
             found[0].icon.as_deref(),
             Some("taoplugin://localhost/com.tao.json/icon.svg")
         );
-        assert_eq!(registry.search("meihua", false, 5).len(), 1);
+        assert_eq!(registry.search("meihua", Scope::All, false, false).len(), 1);
+
+        // Matching metadata alone must not attach input to a keyword hit.
+        let direct = registry.search("{}", Scope::All, true, true);
+        assert_eq!(direct.len(), 1);
+        assert!(direct[0].match_type.is_none());
+        let inferred = registry.search("[]", Scope::All, true, true);
+        assert_eq!(inferred[0].match_type.as_deref(), Some("json"));
 
         // Safe asset resolution
         assert!(registry.resolve_asset("com.tao.json", "app.js").is_ok());
@@ -641,14 +667,13 @@ mod tests {
                 .validate_network_request("com.tao.json", "http://api.example.com/v1")
                 .is_err()
         );
-
-        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
     fn later_plugin_root_overrides_earlier_root_with_same_id() {
-        let builtin = temp_plugin_root("builtin");
-        let user = temp_plugin_root("user");
+        let root = tempfile::tempdir().unwrap();
+        let builtin = root.path().join("builtin");
+        let user = root.path().join("user");
         let p1 = builtin.join("json");
         let p2 = user.join("json-custom");
         std::fs::create_dir_all(&p1).unwrap();
@@ -670,17 +695,33 @@ mod tests {
 
         let registry = PluginRegistry::load_from_roots(&[builtin.clone(), user.clone()]);
         assert_eq!(registry.len(), 1);
-        assert_eq!(
-            registry.sources("com.tao.json"),
-            &[builtin.clone(), user.clone()]
-        );
+        assert_eq!(registry.sources("com.tao.json"), &[builtin, user]);
         assert_eq!(
             registry.get("com.tao.json").unwrap().manifest.version,
             "2.0.0"
         );
+    }
 
-        let _ = std::fs::remove_dir_all(builtin);
-        let _ = std::fs::remove_dir_all(user);
+    #[test]
+    fn a_direct_hit_keeps_its_input_beyond_the_recommendation_limit() {
+        let root = tempfile::tempdir().unwrap();
+        // All six plugins match the same rule. The last is also a keyword hit.
+        for name in ["A", "B", "C", "D", "E", "Z"] {
+            let dir = root.path().join(name);
+            std::fs::create_dir(&dir).unwrap();
+            let manifest = serde_json::json!({
+                "id": name, "name": name, "version": "1.0.0", "entry": "index.html",
+                "keywords": if name == "Z" { vec!["ticker"] } else { vec![] },
+                "matches": [{ "type": "regex", "pattern": "^ticker$" }]
+            });
+            std::fs::write(dir.join("plugin.json"), manifest.to_string()).unwrap();
+            std::fs::write(dir.join("index.html"), "").unwrap();
+        }
+        let plugins = PluginRegistry::load(root.path());
+        let hits = plugins.search("ticker", Scope::All, true, true);
+        let names: Vec<_> = hits.iter().map(|hit| hit.title.as_str()).collect();
+        assert_eq!(names, ["A", "B", "C", "D", "Z"]);
+        assert_eq!(hits[4].match_type.as_deref(), Some("regex"));
     }
 
     #[test]
@@ -700,6 +741,11 @@ mod tests {
         assert!(
             registry
                 .resolve_asset("com.tao.json-format", "app.js")
+                .is_ok()
+        );
+        assert!(
+            registry
+                .resolve_asset("com.tao.json-format", "format.mjs")
                 .is_ok()
         );
         assert!(
@@ -728,7 +774,7 @@ mod tests {
                 .is_err()
         );
 
-        let inferred = registry.infer(r#"{"hello":"tao","count":2}"#, false, &HashSet::new(), 4);
+        let inferred = registry.search(r#"{"hello":"tao","count":2}"#, Scope::All, true, false);
         assert_eq!(inferred.len(), 1);
         assert_eq!(inferred[0].id, "plugin:com.tao.json-format");
         assert_eq!(inferred[0].match_type.as_deref(), Some("json"));
@@ -827,7 +873,7 @@ mod tests {
         );
 
         for kw in ["自选股", "加密货币", "比特币"] {
-            let keyword_hits = registry.search(kw, false, 8);
+            let keyword_hits = registry.search(kw, Scope::All, false, false);
             assert!(
                 keyword_hits
                     .iter()
@@ -847,13 +893,27 @@ mod tests {
             "ETH/USDT",
             "sol-usdt",
             "sui.crypto",
+            "$link",
+            "link/usdt",
+            "uni.crypto",
         ] {
-            let inferred = registry.infer(ticker, false, &HashSet::new(), 4);
+            let hits = registry.search(ticker, Scope::All, true, false);
             assert!(
-                inferred
-                    .iter()
-                    .any(|item| item.id == "plugin:com.tao.stock-monitor"),
+                hits.iter()
+                    .any(|item| item.id == "plugin:com.tao.stock-monitor"
+                        && item.match_type.is_some()),
                 "ticker {ticker} should infer stock-monitor plugin"
+            );
+        }
+
+        for common_word in ["link", "dot", "uni", "ton", "ada", "sol"] {
+            let hits = registry.search(common_word, Scope::All, true, false);
+            assert!(
+                !hits
+                    .iter()
+                    .any(|item| item.id == "plugin:com.tao.stock-monitor"
+                        && item.match_type.is_some()),
+                "common word {common_word} must not infer stock-monitor plugin"
             );
         }
     }

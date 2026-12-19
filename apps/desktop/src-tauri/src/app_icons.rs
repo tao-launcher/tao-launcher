@@ -6,6 +6,7 @@ use tao_search::AppIndex;
 use tauri::{AppHandle, Manager};
 
 use crate::state::AppState;
+use crate::tasks::blocking;
 
 const ICON_BATCH: usize = 4;
 
@@ -45,7 +46,7 @@ pub async fn app_icons(
     })
     .map_err(|e| e.to_string())?;
     let icons = receive.await.map_err(|e| e.to_string())?;
-    tauri::async_runtime::spawn_blocking(move || {
+    blocking(move || {
         let state = app.state::<AppState>();
         let mut result = HashMap::new();
         for icon in icons {
@@ -60,10 +61,9 @@ pub async fn app_icons(
             }
             result.insert(format!("app:{}", icon.id), icon.url);
         }
-        result
+        Ok(result)
     })
     .await
-    .map_err(|e| e.to_string())
 }
 
 fn load_icon(

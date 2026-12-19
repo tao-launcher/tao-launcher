@@ -130,9 +130,9 @@ pub struct CompiledMatchRule {
 }
 
 #[derive(Debug, Clone)]
-pub struct IntentMatchOutcome {
-    pub match_type: String,
-    pub label: String,
+pub struct IntentMatchOutcome<'a> {
+    pub match_type: &'static str,
+    pub label: &'a str,
     pub score: f64,
 }
 
@@ -278,7 +278,7 @@ impl PluginMatcher {
         }
     }
 
-    pub fn evaluate(&self, detected: &DetectedIntents<'_>) -> Option<IntentMatchOutcome> {
+    pub fn evaluate(&self, detected: &DetectedIntents<'_>) -> Option<IntentMatchOutcome<'_>> {
         if detected.query.is_empty() {
             return None;
         }
@@ -289,11 +289,11 @@ impl PluginMatcher {
     }
 }
 
-fn evaluate_explicit_rules(
-    rules: &[CompiledMatchRule],
+fn evaluate_explicit_rules<'a>(
+    rules: &'a [CompiledMatchRule],
     detected: &DetectedIntents<'_>,
-) -> Option<IntentMatchOutcome> {
-    let mut best: Option<IntentMatchOutcome> = None;
+) -> Option<IntentMatchOutcome<'a>> {
+    let mut best: Option<IntentMatchOutcome<'_>> = None;
 
     for rule in rules {
         if let Some(min) = rule.min_length
@@ -314,11 +314,11 @@ fn evaluate_explicit_rules(
                 };
                 let base = if kind.is_weak() { 780.0 } else { 920.0 };
                 IntentMatchOutcome {
-                    match_type: kind.as_str().to_owned(),
+                    match_type: kind.as_str(),
                     label: rule
                         .label
-                        .clone()
-                        .unwrap_or_else(|| kind.default_label().to_owned()),
+                        .as_deref()
+                        .unwrap_or_else(|| kind.default_label()),
                     score: base * conf,
                 }
             }
@@ -327,8 +327,8 @@ fn evaluate_explicit_rules(
                     continue;
                 }
                 IntentMatchOutcome {
-                    match_type: "regex".to_owned(),
-                    label: rule.label.clone().unwrap_or_else(|| "规则匹配".to_owned()),
+                    match_type: "regex",
+                    label: rule.label.as_deref().unwrap_or("规则匹配"),
                     score: 900.0,
                 }
             }
@@ -394,8 +394,8 @@ impl MetadataIndex {
 fn evaluate_fallback_heuristics(
     meta: &MetadataIndex,
     detected: &DetectedIntents<'_>,
-) -> Option<IntentMatchOutcome> {
-    let mut best: Option<IntentMatchOutcome> = None;
+) -> Option<IntentMatchOutcome<'static>> {
+    let mut best: Option<IntentMatchOutcome<'_>> = None;
 
     for (intent, conf) in detected.iter() {
         let Some(bonus) = fallback_match_bonus(intent, meta) else {
@@ -403,8 +403,8 @@ fn evaluate_fallback_heuristics(
         };
         let base = if intent.is_weak() { 700.0 } else { 800.0 };
         let candidate = IntentMatchOutcome {
-            match_type: intent.as_str().to_owned(),
-            label: intent.default_label().to_owned(),
+            match_type: intent.as_str(),
+            label: intent.default_label(),
             score: base * conf + bonus,
         };
         let replace = best

@@ -3933,6 +3933,7 @@ dependencies = [
  "tauri-nspanel",
  "tauri-plugin-global-shortcut",
  "tauri-plugin-single-instance",
+ "tempfile",
  "tokio",
  "url",
 ]
@@ -3958,6 +3959,8 @@ dependencies = [
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",
+ "plist",
+ "tempfile",
 ]
 
 [[package]]
@@ -3969,6 +3972,7 @@ dependencies = [
  "serde_json",
  "tao-core",
  "tao-search",
+ "tempfile",
  "url",
 ]
 
@@ -3979,6 +3983,7 @@ dependencies = [
  "pinyin",
  "plist",
  "tao-core",
+ "tempfile",
  "wait-timeout",
 ]
 

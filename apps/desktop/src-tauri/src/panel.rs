@@ -126,7 +126,7 @@ fn disarm_outside_click_monitor(app: &AppHandle) {
     });
 }
 
-fn is_panel_visible(app: &AppHandle) -> bool {
+pub(crate) fn is_panel_visible(app: &AppHandle) -> bool {
     app.get_webview_panel("main")
         .map(|panel| panel.is_visible())
         .or_else(|_| {
@@ -156,7 +156,16 @@ fn point_in_rect(x: f64, y: f64, origin_x: f64, origin_y: f64, width: f64, heigh
     x >= origin_x && x <= origin_x + width && y >= origin_y && y <= origin_y + height
 }
 
-pub fn show_panel(app: &AppHandle) {
+#[derive(Clone, Copy, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PanelTarget {
+    Current,
+    Clipboard,
+    Store,
+    Settings,
+}
+
+pub fn show_panel(app: &AppHandle, target: PanelTarget) {
     let Some(window) = app.get_webview_window("main") else {
         return;
     };
@@ -175,7 +184,7 @@ pub fn show_panel(app: &AppHandle) {
     }
 
     sync_outside_click_monitor(app);
-    let _ = app.emit("panel:shown", ());
+    let _ = app.emit("panel:shown", target);
 }
 
 pub fn hide_panel_with_focus_policy(app: &AppHandle, restore_focus: bool) {
@@ -243,7 +252,7 @@ pub fn toggle_panel(app: &AppHandle) {
     if is_panel_visible(app) {
         hide_panel_with_focus_policy(app, true);
     } else {
-        show_panel(app);
+        show_panel(app, PanelTarget::Current);
     }
 }
 

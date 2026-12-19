@@ -1,7 +1,9 @@
 # Tao 插件系统规范 v1
 
+> **实现说明**：本文档保留 v1 设计稿内容。当前实现中插件自定义协议为 `taoplugin://localhost/<plugin-id>/<path>`（不是 `tao-plugin://<plugin-id>/<path>`），HTML CSP 的 `script-src` 不允许 `'unsafe-inline'`，其余以源码与 `docs/implementation-status.md` 为准。
+
 - 状态：v1 设计定稿（实现从 M3 开始）
-- 关联：[技术架构](architecture.md) · [实现状态](implementation-status.md)
+- 关联：[实现状态](implementation-status.md)
 - v1 只实现 **Web 插件**；进程插件（stdio JSON-RPC）为 P2，规范先行。
 
 ---
@@ -308,7 +310,7 @@ json-format.tao
 | `clipboard.writeText` | `{ text }` | `{}` | `clipboard.write` |
 | `clipboard.readImage` | `{}` | `{ dataUrl, width, height } \| null` | `clipboard.read` |
 | `clipboard.writeImage` | `{ dataUrl }` | `{}` | `clipboard.write` |
-| `openExternal` | `{ url }` | `{}` | `openExternal` |
+| `system.openExternal`（兼容 `openExternal`） | `{ url }` | `{}` | `openExternal` |
 | `http.fetch` | `{ url, method, headers?, body? }` | `{ status, headers, body, truncated }` | `network` |
 | `ui.toast` | `{ message, kind? }` | `{}` | — |
 | `ui.setHeight` | `{ height }` | `{ height }` | — |
@@ -412,7 +414,8 @@ iframe 的局限必须明确：沙箱解决“能不能访问”，不解决“�
 1. 使用 `packages/plugin-sdk` 的模板创建插件目录（`plugin.json` + `index.html` + 资源）。
 2. 设置 → 开发者 → 载入本地插件目录；宿主校验 manifest，加载 iframe。
 3. 开发模式启用 Web Inspector；插件 iframe 可在检查器中查看；修改文件后点击「重载插件」或开启自动重载（`notify` 监听，开发模式专属）。
-4. 通过 `tao-plugin://` 协议加载资源；不能使用 Vite 的 HMR？可以：开发模式允许 manifest 的 `devUrl` 指向 `http://localhost:<port>`，但仅开发模式、仅回环地址，CSP 放宽；打包时该字段被忽略/拒绝。v1 可选。
+4. 开发版允许插件的 `devUrl` 使用 `localhost` 或 `127.0.0.1` 上的 HTTP 端口。宿主 Vite 使用 1420，插件可使用 5173 等其他端口。开发 CSP 同时允许回环地址的 WebSocket 热更新。发布版忽略 `devUrl`，使用 `taoplugin` 协议加载插件。
+5. 商店开发源可使用 `localhost`、`127.0.0.1` 或 `[::1]` 上的 HTTP 服务，发布版要求 HTTPS。远端仓库的下载地址、清单中的图标地址及宿主跟随的重定向都不能指向本机回环地址。商店拒绝未指定地址（如 `0.0.0.0` 和 `[::]`）。
 
 ### 10.2 打包与安装
 
@@ -423,7 +426,7 @@ iframe 的局限必须明确：沙箱解决“能不能访问”，不解决“�
 
 ### 10.3 示例
 
-`plugins/examples/json-format/`：演示 storage、clipboard、toast、错误处理与高度请求。验收用例见 [testing-and-qa.md](testing-and-qa.md)。
+`plugins/examples/json-format/`：演示 storage、clipboard、toast、错误处理与高度请求。
 
 ---
 

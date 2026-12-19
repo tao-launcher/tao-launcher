@@ -10,3 +10,6 @@ pinyin.workspace = true
 plist.workspace = true
 tao-core.workspace = true
 wait-timeout.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

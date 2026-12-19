@@ -29,7 +29,8 @@
       }
     ],
     "security": {
-      "csp": null
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: taoplugin: https:; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost; frame-src taoplugin:; media-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'none'",
+      "devCsp": "default-src 'self' http://localhost:1420; script-src 'self' 'unsafe-inline' 'unsafe-eval' http://localhost:1420; style-src 'self' 'unsafe-inline' http://localhost:1420; img-src 'self' data: blob: taoplugin: https: http://localhost:* http://127.0.0.1:* http://[::1]:*; font-src 'self' data: http://localhost:1420; connect-src 'self' ipc: http://ipc.localhost http://localhost:* http://127.0.0.1:* ws://localhost:* ws://127.0.0.1:*; frame-src taoplugin: http://localhost:* http://127.0.0.1:*; media-src 'self' data:; object-src 'none'; base-uri 'self' http://localhost:1420; form-action 'none'"
     }
   },
   "bundle": {
