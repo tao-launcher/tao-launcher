@@ -70,6 +70,7 @@ pub fn run() {
             commands::hide_panel,
             commands::set_panel_height,
             commands::bootstrap,
+            commands::app_catalog,
             app_icons::app_icons,
             commands::search,
             commands::search_files,

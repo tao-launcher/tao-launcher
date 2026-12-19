@@ -5,6 +5,7 @@ import {
   type UnlistenFn,
 } from "@tauri-apps/api/event";
 import type {
+  AppCatalogItem,
   BootstrapInfo,
   PluginRelease,
   PluginSessionInfo,
@@ -18,6 +19,10 @@ import type {
 
 export function fetchBootstrap(): Promise<BootstrapInfo> {
   return invoke<BootstrapInfo>("bootstrap");
+}
+
+export function fetchAppCatalog(): Promise<AppCatalogItem[]> {
+  return invoke<AppCatalogItem[]>("app_catalog");
 }
 
 export function fetchAppIcons(ids: string[]): Promise<Record<string, string>> {

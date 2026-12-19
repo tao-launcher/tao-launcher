@@ -9,6 +9,7 @@ import {
   updateSettings,
 } from "../lib/ipc";
 import { useToast } from "../lib/toast";
+import AppBlacklistSection from "./AppBlacklistSection.vue";
 import type {
   AppIconMode,
   SettingsPatch,
@@ -16,7 +17,7 @@ import type {
   ThemeMode,
 } from "../types";
 
-type SettingsSection = "general" | "clipboard" | "plugins" | "system";
+type SettingsSection = "general" | "blacklist" | "clipboard" | "plugins" | "system";
 const HOTKEYS = [
   {
     key: "launcherHotkey", error: "launcherHotkeyError", fallback: "Alt+Space",
@@ -68,6 +69,7 @@ const saving = ref(false);
 const errorMessage = ref("");
 const recordingField = ref<HotkeyField | null>(null);
 const registryInput = ref("");
+const blacklistQuery = ref("");
 
 const { toastMessage, showToast } = useToast();
 type ConfirmAction = "clearClipboard" | "resetUsage";
@@ -245,6 +247,14 @@ function confirmAction(action: ConfirmAction) {
   }
 }
 
+function onSaveBlacklist(appBlacklist: string[], toast: string) {
+  void patchSettings({ appBlacklist }, toast);
+}
+
+function onBlacklistError(message: string) {
+  errorMessage.value = message;
+}
+
 async function onSaveRegistry(reset = false) {
   await patchSettings(
     { registryUrl: reset ? "" : registryInput.value.trim() },
@@ -330,6 +340,11 @@ function onKeydown(event: KeyboardEvent) {
   if (event.key === "Escape") {
     event.preventDefault();
     event.stopPropagation();
+    if (activeSection.value === "blacklist" && blacklistQuery.value) {
+      blacklistQuery.value = "";
+      document.getElementById("blacklist-search-input")?.focus();
+      return;
+    }
     emit("close");
   }
 }
@@ -381,6 +396,17 @@ onUnmounted(() => {
           @click="activeSection = 'general'"
         >
           常规与热键
+        </button>
+        <button
+          class="settings-nav-item settings-nav-with-count"
+          :class="{ 'is-active': activeSection === 'blacklist' }"
+          type="button"
+          @click="activeSection = 'blacklist'"
+        >
+          <span>应用黑名单</span>
+          <span v-if="snapshot" class="settings-nav-count">
+            {{ snapshot.settings.appBlacklist.length }}
+          </span>
         </button>
         <button
           class="settings-nav-item"
@@ -632,7 +658,18 @@ onUnmounted(() => {
           </div>
         </template>
 
-        <!-- 2. Clipboard -->
+        <!-- 2. App Blacklist -->
+        <template v-else-if="activeSection === 'blacklist'">
+          <AppBlacklistSection
+            v-model:search-query="blacklistQuery"
+            :blacklist="snapshot.settings.appBlacklist"
+            :saving="saving"
+            @save="onSaveBlacklist"
+            @error="onBlacklistError"
+          />
+        </template>
+
+        <!-- 3. Clipboard -->
         <template v-else-if="activeSection === 'clipboard'">
           <div class="settings-group">
             <h3 class="settings-group-title">剪贴板历史</h3>
@@ -871,6 +908,12 @@ onUnmounted(() => {
               <div class="settings-metric-card">
                 <span class="settings-metric-value">{{ snapshot.appCount }}</span>
                 <span class="settings-metric-label">已索引应用</span>
+                <span
+                  v-if="snapshot.settings.appBlacklist.length > 0"
+                  class="settings-metric-sub"
+                >
+                  已屏蔽 {{ snapshot.settings.appBlacklist.length }} 个
+                </span>
               </div>
               <div class="settings-metric-card">
                 <span class="settings-metric-value">

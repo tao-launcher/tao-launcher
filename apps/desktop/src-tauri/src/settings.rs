@@ -20,6 +20,7 @@ pub const DEFAULT_CLIPBOARD_HOTKEY: &str = "Alt+Shift+KeyV";
 pub const DEFAULT_APP_ICON: &str = "dark";
 const DEFAULT_CLIPBOARD_RETENTION_DAYS: u32 = 30;
 const DEFAULT_IDLE_APP_ROWS: u8 = 4;
+const MAX_APP_BLACKLIST_ITEMS: usize = 500;
 
 const ICON_DARK_ICNS: &[u8] = include_bytes!("../icons/icon.icns");
 const ICON_LIGHT_ICNS: &[u8] = include_bytes!("../icons/icon-light.icns");
@@ -42,6 +43,7 @@ pub struct AppSettings {
     pub clipboard_enabled: bool,
     pub clipboard_retention_days: u32,
     pub clipboard_max_items: usize,
+    pub app_blacklist: Vec<String>,
 }
 
 impl Default for AppSettings {
@@ -57,6 +59,7 @@ impl Default for AppSettings {
             clipboard_enabled: true,
             clipboard_retention_days: DEFAULT_CLIPBOARD_RETENTION_DAYS,
             clipboard_max_items: MAX_CLIPBOARD_ITEMS,
+            app_blacklist: Vec::new(),
         }
     }
 }
@@ -93,6 +96,8 @@ impl AppSettings {
             251..=750 => 500,
             _ => 1000,
         };
+        self.app_blacklist = normalize_app_blacklist(std::mem::take(&mut self.app_blacklist));
+        self.app_blacklist.truncate(MAX_APP_BLACKLIST_ITEMS);
     }
 
     pub fn clip_limits(&self, now: i64) -> ClipLimits {
@@ -139,6 +144,18 @@ pub struct SettingsPatch {
     pub clipboard_max_items: Option<usize>,
     pub launch_at_login: Option<bool>,
     pub registry_url: Option<String>,
+    pub app_blacklist: Option<Vec<String>>,
+}
+
+fn normalize_app_blacklist(items: Vec<String>) -> Vec<String> {
+    let mut normalized: Vec<String> = items
+        .into_iter()
+        .map(|item| item.trim().to_owned())
+        .filter(|item| !item.is_empty())
+        .collect();
+    normalized.sort();
+    normalized.dedup();
+    normalized
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -231,6 +248,14 @@ fn update_settings_blocking(
             return Err("剪贴板上限仅支持 200、500 或 1000 条".to_owned());
         }
         next.clipboard_max_items = max_items;
+    }
+
+    if let Some(blacklist) = patch.app_blacklist {
+        let normalized = normalize_app_blacklist(blacklist);
+        if normalized.len() > MAX_APP_BLACKLIST_ITEMS {
+            return Err(format!("应用黑名单最多支持 {MAX_APP_BLACKLIST_ITEMS} 项"));
+        }
+        next.app_blacklist = normalized;
     }
 
     let registry = match patch.registry_url.as_deref().map(str::trim) {
@@ -440,6 +465,12 @@ mod tests {
             clipboard_enabled: false,
             clipboard_retention_days: 15,
             clipboard_max_items: 9999,
+            app_blacklist: vec![
+                " com.apple.Console ".to_owned(),
+                String::new(),
+                "com.apple.ActivityMonitor".to_owned(),
+                "com.apple.Console".to_owned(),
+            ],
         };
         settings.sanitize();
 
@@ -453,6 +484,10 @@ mod tests {
         assert_eq!(settings.clipboard_retention_days, 30);
         assert_eq!(settings.clipboard_max_items, 1000);
         assert!(!settings.clipboard_enabled);
+        assert_eq!(
+            settings.app_blacklist,
+            vec!["com.apple.ActivityMonitor", "com.apple.Console"]
+        );
     }
 
     #[test]
@@ -460,8 +495,22 @@ mod tests {
         let parsed: AppSettings = serde_json::from_str(r#"{"theme":"dark"}"#).unwrap();
         assert!(parsed.hide_on_blur);
         assert!(parsed.smart_plugin_inference);
+        assert!(parsed.app_blacklist.is_empty());
         assert_eq!(parsed.theme, "dark");
         assert_eq!(parsed.app_icon, "dark");
+    }
+
+    #[test]
+    fn normalizes_and_caps_app_blacklist() {
+        let oversized: Vec<String> = (0..=MAX_APP_BLACKLIST_ITEMS)
+            .map(|i| format!("com.example.app-{i}"))
+            .collect();
+        let mut settings = AppSettings {
+            app_blacklist: oversized,
+            ..Default::default()
+        };
+        settings.sanitize();
+        assert_eq!(settings.app_blacklist.len(), MAX_APP_BLACKLIST_ITEMS);
     }
 
     #[test]

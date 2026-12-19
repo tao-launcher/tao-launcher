@@ -80,6 +80,14 @@ export interface BootstrapInfo {
   theme: ThemeMode;
 }
 
+export interface AppCatalogItem {
+  id: string;
+  name: string;
+  path: string;
+  bundleId: string | null;
+  icon: string | null;
+}
+
 export interface AppSettings {
   launcherHotkey: string;
   clipboardHotkey: string;
@@ -91,6 +99,7 @@ export interface AppSettings {
   clipboardEnabled: boolean;
   clipboardRetentionDays: number;
   clipboardMaxItems: number;
+  appBlacklist: string[];
 }
 
 export interface SettingsPatch extends Partial<AppSettings> {

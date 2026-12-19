@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::LazyLock;
 
@@ -23,6 +24,43 @@ const MAX_ROW_ITEMS: usize = 30;
 pub struct Bootstrap {
     pub app_count: usize,
     pub theme: String,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AppCatalogItem {
+    pub id: String,
+    pub name: String,
+    pub path: String,
+    pub bundle_id: Option<String>,
+    pub icon: Option<String>,
+}
+
+#[tauri::command]
+pub async fn app_catalog(app: AppHandle) -> Result<Vec<AppCatalogItem>, String> {
+    blocking(move || catalog_items(&app.state::<AppState>())).await
+}
+
+fn catalog_items(state: &AppState) -> Result<Vec<AppCatalogItem>, String> {
+    let apps = state.apps.read().map_err(|_| "索引不可用")?;
+    let mut items: Vec<_> = apps
+        .entries()
+        .iter()
+        .map(|entry| AppCatalogItem {
+            id: entry.id.clone(),
+            name: entry.name.clone(),
+            path: entry.path.to_string_lossy().into_owned(),
+            bundle_id: entry.bundle_id.clone(),
+            icon: entry.icon.clone(),
+        })
+        .collect();
+    items.sort_by(|a, b| {
+        a.name
+            .to_lowercase()
+            .cmp(&b.name.to_lowercase())
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    Ok(items)
 }
 
 #[tauri::command]
@@ -69,24 +107,31 @@ pub async fn search(
 }
 
 fn search_local(state: &AppState, query: &str, scope: Scope) -> Result<Vec<ResultItem>, String> {
-    let (idle_limit, smart) = state
+    let (idle_limit, smart, blacklist) = state
         .settings
         .read()
-        .map(|s| (s.idle_app_limit(), s.smart_plugin_inference))
-        .unwrap_or((MAX_IDLE_APP_GRID_ITEMS, true));
+        .map(|s| {
+            (
+                s.idle_app_limit(),
+                s.smart_plugin_inference,
+                s.app_blacklist.clone(),
+            )
+        })
+        .unwrap_or((MAX_IDLE_APP_GRID_ITEMS, true, Vec::new()));
 
     let mut items = Vec::new();
     if matches!(scope, Scope::All | Scope::Apps) {
+        let excluded: HashSet<&str> = blacklist.iter().map(String::as_str).collect();
         let apps = state.apps.read().map_err(|_| "索引不可用")?;
         if query.trim().is_empty() {
-            return Ok(apps.search("", idle_limit));
+            return Ok(apps.search_excluding("", idle_limit, &excluded));
         }
         let limit = if scope == Scope::Apps {
             idle_limit
         } else {
             MAX_SEARCH_APP_GRID_ITEMS
         };
-        items = apps.search(query, limit);
+        items = apps.search_excluding(query, limit, &excluded);
     }
     if matches!(scope, Scope::All | Scope::Commands) {
         items.extend(command_items(query));
@@ -453,5 +498,70 @@ mod tests {
                     .any(|item| item.id == "cmd:settings")
             );
         }
+    }
+
+    #[test]
+    fn blacklisted_apps_are_hidden_from_search_but_remain_in_catalog() {
+        use std::sync::{Mutex, RwLock};
+        use tao_search::{AppEntry, AppIndex};
+
+        let (_, index_status) = tokio::sync::watch::channel(true);
+        let http = crate::http::client_builder().build().unwrap();
+        let state = AppState {
+            apps: RwLock::new(AppIndex::from_entries(vec![
+                AppEntry::new(
+                    "com.apple.Safari".into(),
+                    "Safari".into(),
+                    "/Applications/Safari.app".into(),
+                    Some("com.apple.Safari".into()),
+                    vec![],
+                    None,
+                ),
+                AppEntry::new(
+                    "com.apple.Notes".into(),
+                    "Notes".into(),
+                    "/System/Applications/Notes.app".into(),
+                    Some("com.apple.Notes".into()),
+                    vec![],
+                    None,
+                ),
+            ])),
+            index_status,
+            app_refresh: Mutex::new(()),
+            app_usage: crate::state::AppUsage::default(),
+            db: crate::db::StorageDb::open(Path::new(":memory:")).unwrap(),
+            clipboard: RwLock::new(crate::state::ClipboardHistory {
+                items: Vec::new(),
+                last_change: 0,
+            }),
+            plugins: RwLock::new(PluginRegistry::default()),
+            plugin_roots: Vec::new(),
+            plugin_reload: Mutex::new(()),
+            user_plugin_dir: std::path::PathBuf::new(),
+            active_plugin: Mutex::new(None),
+            store_cache: Mutex::new(None),
+            store_inflight: Mutex::new(HashSet::new()),
+            settings: RwLock::new(crate::settings::AppSettings {
+                app_blacklist: vec!["com.apple.Safari".into()],
+                ..Default::default()
+            }),
+            settings_update: Mutex::new(()),
+            shortcuts: Mutex::new(crate::shortcuts::ActiveShortcuts::default()),
+            http,
+        };
+
+        for scope in [Scope::All, Scope::Apps] {
+            for query in ["", "safari"] {
+                let results = search_local(&state, query, scope).unwrap();
+                assert!(
+                    !results.iter().any(|item| item.id == "app:com.apple.Safari"),
+                    "{scope:?} {query}"
+                );
+            }
+            let idle = search_local(&state, "", scope).unwrap();
+            assert_eq!(idle.len(), 1);
+            assert_eq!(idle[0].id, "app:com.apple.Notes");
+        }
+        assert_eq!(catalog_items(&state).unwrap().len(), 2);
     }
 }

@@ -5,7 +5,7 @@ mod files;
 mod rank;
 
 use std::cmp::Ordering;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use tao_core::{ResultItem, ResultKind};
@@ -135,10 +135,20 @@ impl AppIndex {
     }
 
     pub fn search(&self, query: &str, limit: usize) -> Vec<ResultItem> {
+        self.search_excluding(query, limit, &HashSet::new())
+    }
+
+    pub fn search_excluding(
+        &self,
+        query: &str,
+        limit: usize,
+        excluded: &HashSet<&str>,
+    ) -> Vec<ResultItem> {
         let query = normalize_query(query);
         let mut matches: Vec<(&AppEntry, f64)> = self
             .entries
             .iter()
+            .filter(|entry| !excluded.contains(entry.id.as_str()))
             .filter_map(|entry| score_app(entry, &query).map(|score| (entry, score)))
             .collect();
 
@@ -779,5 +789,36 @@ mod tests {
                 PathBuf::from("/Users/example/b.md")
             ]
         );
+    }
+
+    #[test]
+    fn search_excluding_backfills_before_limit_without_mutating_entries() {
+        let make = |id: &str, name: &str, uses: u32| {
+            let mut app = AppEntry::new(
+                id.into(),
+                name.into(),
+                format!("/Applications/{name}.app").into(),
+                Some(id.into()),
+                vec![],
+                None,
+            );
+            app.uses = uses;
+            app
+        };
+        let index = AppIndex::from_entries(vec![
+            make("a", "Alpha", 30),
+            make("b", "Beta", 20),
+            make("c", "Gamma", 10),
+        ]);
+        let excluded = HashSet::from(["a"]);
+        let visible = index.search_excluding("", 2, &excluded);
+        assert_eq!(
+            visible
+                .iter()
+                .map(|item| item.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["app:b", "app:c"]
+        );
+        assert_eq!(index.len(), 3);
     }
 }
