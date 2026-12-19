@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { fetchAppCatalog } from "../lib/ipc";
 import {
   addToBlacklist,
@@ -17,14 +17,17 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   "update:searchQuery": [value: string];
-  save: [next: string[], toast: string];
+  save: [next: string[], toast: string, previous: string[]];
   error: [message: string];
 }>();
 
 const catalog = ref<AppCatalogItem[]>([]);
 const loading = ref(true);
 const confirmClear = ref(false);
+const hoveredId = ref<string | null>(null);
+const blockedScrollable = ref(false);
 const searchInputEl = ref<HTMLInputElement | null>(null);
+const blockedDockEl = ref<HTMLDivElement | null>(null);
 let confirmTimer: ReturnType<typeof setTimeout> | undefined;
 let unmounted = false;
 
@@ -33,25 +36,39 @@ const blockedSet = computed(() => new Set(props.blacklist));
 const availableApps = computed(() =>
   filterCatalogApps(catalog.value, blockedSet.value, props.searchQuery),
 );
+const hoveredEntry = computed(() =>
+  hoveredId.value
+    ? blockedEntries.value.find((entry) => entry.id === hoveredId.value) ?? null
+    : null,
+);
 
 function resetConfirm() {
   confirmClear.value = false;
   clearTimeout(confirmTimer);
 }
 
+function updateScrollable() {
+  const el = blockedDockEl.value;
+  blockedScrollable.value = Boolean(el && el.scrollHeight > el.clientHeight + 2);
+}
+
 function onAdd(app: AppCatalogItem) {
+  if (props.saving) return;
   resetConfirm();
   const next = addToBlacklist(props.blacklist, app.id);
   if (next === props.blacklist) return;
-  emit("save", next, `已将「${app.name}」加入黑名单`);
+  emit("save", next, `已屏蔽「${app.name}」`, [...props.blacklist]);
 }
 
 function onRemove(id: string, name: string) {
+  if (props.saving) return;
   resetConfirm();
-  emit("save", removeFromBlacklist(props.blacklist, id), `已移除「${name}」`);
+  if (hoveredId.value === id) hoveredId.value = null;
+  emit("save", removeFromBlacklist(props.blacklist, id), `已恢复「${name}」`, [...props.blacklist]);
 }
 
 function onClearAll() {
+  if (props.saving) return;
   if (!confirmClear.value) {
     confirmClear.value = true;
     clearTimeout(confirmTimer);
@@ -59,7 +76,8 @@ function onClearAll() {
     return;
   }
   resetConfirm();
-  emit("save", [], "已清空应用黑名单");
+  hoveredId.value = null;
+  emit("save", [], "已清空应用黑名单", [...props.blacklist]);
 }
 
 function onClearFilter() {
@@ -67,14 +85,25 @@ function onClearFilter() {
   searchInputEl.value?.focus();
 }
 
+watch(
+  () => props.blacklist.length,
+  () => {
+    void nextTick(updateScrollable);
+  },
+);
+
 onMounted(async () => {
+  void nextTick(updateScrollable);
   try {
     const items = await fetchAppCatalog();
     if (!unmounted) catalog.value = items;
   } catch (error) {
     if (!unmounted) emit("error", String(error));
   } finally {
-    if (!unmounted) loading.value = false;
+    if (!unmounted) {
+      loading.value = false;
+      void nextTick(updateScrollable);
+    }
   }
 });
 
@@ -85,67 +114,86 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="settings-group">
+  <!-- Top: Compact Icon Dock (capped at 2 rows so it never squeezes the picker) -->
+  <section class="settings-group blacklist-group-blocked" aria-label="已屏蔽应用">
     <div class="settings-group-head">
       <h3 class="settings-group-title">
         已屏蔽应用
         <span class="blacklist-count-pill">{{ blacklist.length }}</span>
+        <span class="blacklist-title-hint">· 点击图标恢复</span>
       </h3>
       <button
         v-if="blacklist.length >= 2"
-        class="store-btn blacklist-clear-btn"
-        :class="{ 'store-btn-danger': confirmClear }"
+        class="blacklist-mini-btn"
+        :class="{ 'is-danger': confirmClear }"
         type="button"
         :disabled="saving"
         @click="onClearAll"
       >
-        {{ confirmClear ? "再次点击确认清空" : "清空全部" }}
+        {{ confirmClear ? "再次点击确认" : "清空全部" }}
       </button>
     </div>
 
-    <div class="blacklist-hint">
-      加入黑名单的应用不会出现在主面板空闲宫格和关键词搜索结果中；移除后立即恢复，并保留原有热度统计。
-    </div>
-
-    <div v-if="blockedEntries.length > 0" class="blacklist-list">
-      <div v-for="entry in blockedEntries" :key="entry.id" class="blacklist-row">
-        <img v-if="entry.icon" class="blacklist-icon" :src="entry.icon" alt="" aria-hidden="true" />
-        <span v-else class="blacklist-icon-fallback" :class="{ 'is-missing': !entry.installed }" aria-hidden="true">
-          <svg class="stroke-icon"><use href="#i-app" /></svg>
-        </span>
-
-        <div class="blacklist-info">
-          <div class="blacklist-name-line">
-            <span class="blacklist-name">{{ entry.name }}</span>
-            <span v-if="!entry.installed && !loading" class="settings-pill is-warn">未安装</span>
-          </div>
-          <div class="blacklist-sub">
-            <span>{{ entry.id }}</span>
-            <template v-if="entry.path">
-              <span class="blacklist-sep">·</span>
-              <span class="blacklist-path">{{ entry.path }}</span>
-            </template>
-          </div>
-        </div>
-
+    <div
+      ref="blockedDockEl"
+      class="blacklist-dock"
+      :class="{ 'is-empty': blockedEntries.length === 0 }"
+    >
+      <template v-if="blockedEntries.length > 0">
         <button
-          class="store-btn"
+          v-for="entry in blockedEntries"
+          :key="entry.id"
+          class="blacklist-icon-btn"
           type="button"
           :disabled="saving"
+          :title="!entry.installed && !loading ? `${entry.id}（未安装）` : `${entry.name} (${entry.id})`"
+          :aria-label="`移除 ${entry.name}`"
+          @mouseenter="hoveredId = entry.id"
+          @focus="hoveredId = entry.id"
+          @mouseleave="hoveredId = null"
+          @blur="hoveredId = null"
           @click="onRemove(entry.id, entry.name)"
         >
-          移除
+          <img v-if="entry.icon" class="blacklist-squircle" :src="entry.icon" alt="" aria-hidden="true" />
+          <span
+            v-else
+            class="blacklist-squircle is-fallback"
+            :class="{ 'is-missing': !entry.installed && !loading }"
+            aria-hidden="true"
+          >
+            <svg class="stroke-icon"><use href="#i-app" /></svg>
+          </span>
+          <span v-if="!entry.installed && !loading" class="blacklist-missing-dot" aria-hidden="true" />
+          <span class="blacklist-remove-badge" aria-hidden="true">×</span>
         </button>
-      </div>
+      </template>
+      <span v-else class="blacklist-empty-inline">暂无屏蔽的应用，点击下方任意图标即可添加</span>
     </div>
-    <div v-else class="blacklist-empty">暂无屏蔽的应用，可从下方列表添加</div>
-  </div>
 
-  <div class="settings-group">
+    <div class="blacklist-caption">
+      <div v-if="hoveredEntry" class="blacklist-caption-main">
+        <strong>{{ hoveredEntry.name }}</strong>
+        <span v-if="!hoveredEntry.installed && !loading" class="settings-pill is-warn">未安装</span>
+        <span class="blacklist-caption-id">
+          {{ !hoveredEntry.installed && !loading ? "· 重装后仍会屏蔽" : hoveredEntry.id }}
+        </span>
+      </div>
+      <div v-else class="blacklist-caption-main">
+        悬停图标查看应用名与 Bundle ID，点击即可移出黑名单
+      </div>
+      <span class="blacklist-caption-tail">
+        {{ hoveredEntry ? "点击移除" : blockedScrollable ? "滚动查看全部" : "" }}
+      </span>
+    </div>
+  </section>
+
+  <!-- Bottom: Spacious Click-to-Block App Icon Grid -->
+  <section class="settings-group blacklist-group-picker" aria-label="添加应用">
     <div class="settings-group-head">
       <h3 class="settings-group-title">
         添加应用
         <span class="blacklist-count-pill">{{ availableApps.length }}</span>
+        <span class="blacklist-title-hint">· 点击图标加入黑名单</span>
       </h3>
     </div>
 
@@ -178,34 +226,31 @@ onUnmounted(() => {
     </div>
 
     <div v-if="loading" class="blacklist-empty">正在加载已索引应用…</div>
-    <div v-else-if="availableApps.length > 0" class="blacklist-list is-scrollable">
-      <div v-for="app in availableApps" :key="app.id" class="blacklist-row">
-        <img v-if="app.icon" class="blacklist-icon" :src="app.icon" alt="" aria-hidden="true" />
-        <span v-else class="blacklist-icon-fallback" aria-hidden="true">
-          <svg class="stroke-icon"><use href="#i-app" /></svg>
-        </span>
-
-        <div class="blacklist-info">
-          <div class="blacklist-name-line">
-            <span class="blacklist-name">{{ app.name }}</span>
-          </div>
-          <div class="blacklist-sub">
-            <span>{{ app.id }}</span>
-            <span class="blacklist-sep">·</span>
-            <span class="blacklist-path">{{ app.path }}</span>
-          </div>
-        </div>
-
+    <div v-else-if="availableApps.length > 0" class="blacklist-grid-wrap">
+      <div class="blacklist-grid">
         <button
-          class="store-btn"
+          v-for="app in availableApps"
+          :key="app.id"
+          class="blacklist-tile"
           type="button"
           :disabled="saving"
+          :title="`${app.name} · ${app.id}\n点击加入黑名单`"
           @click="onAdd(app)"
         >
-          加入黑名单
+          <img v-if="app.icon" class="blacklist-squircle is-picker" :src="app.icon" alt="" aria-hidden="true" />
+          <span v-else class="blacklist-squircle is-picker is-fallback" aria-hidden="true">
+            <svg class="stroke-icon"><use href="#i-app" /></svg>
+          </span>
+          <span class="blacklist-block-badge" aria-hidden="true">
+            <svg class="stroke-icon" viewBox="0 0 24 24">
+              <circle cx="12" cy="12" r="8" />
+              <path d="M6.3 6.3l11.4 11.4" />
+            </svg>
+          </span>
+          <span class="blacklist-tile-label">{{ app.name }}</span>
         </button>
       </div>
     </div>
     <div v-else class="blacklist-empty">没有匹配的未屏蔽应用</div>
-  </div>
+  </section>
 </template>

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref } from "vue";
+import { onMounted, onUnmounted, ref, watch } from "vue";
 import {
   clearClipboardHistory,
   executeItem,
@@ -70,6 +70,7 @@ const errorMessage = ref("");
 const recordingField = ref<HotkeyField | null>(null);
 const registryInput = ref("");
 const blacklistQuery = ref("");
+const undoBlacklist = ref<string[] | null>(null);
 
 const { toastMessage, showToast } = useToast();
 type ConfirmAction = "clearClipboard" | "resetUsage";
@@ -150,6 +151,7 @@ async function saveSnapshot(
   save: () => Promise<SettingsSnapshot>,
   successToast?: string,
   syncRegistry = false,
+  undoItems: string[] | null = null,
 ) {
   if (saving.value) return;
   snapshotSequence++;
@@ -162,7 +164,10 @@ async function saveSnapshot(
     if (syncRegistry) {
       registryInput.value = next.registryUrl;
     }
-    if (successToast) showToast(successToast);
+    if (successToast) {
+      undoBlacklist.value = undoItems;
+      showToast(successToast, undoItems ? 3_000 : undefined);
+    }
   } catch (error) {
     if (!unmounted) errorMessage.value = String(error);
   } finally {
@@ -170,8 +175,17 @@ async function saveSnapshot(
   }
 }
 
-function patchSettings(patch: SettingsPatch, successToast?: string) {
-  return saveSnapshot(() => updateSettings(patch), successToast, patch.registryUrl !== undefined);
+function patchSettings(
+  patch: SettingsPatch,
+  successToast?: string,
+  undoItems: string[] | null = null,
+) {
+  return saveSnapshot(
+    () => updateSettings(patch),
+    successToast,
+    patch.registryUrl !== undefined,
+    undoItems,
+  );
 }
 
 function toggleRecording(field: HotkeyField) {
@@ -247,13 +261,24 @@ function confirmAction(action: ConfirmAction) {
   }
 }
 
-function onSaveBlacklist(appBlacklist: string[], toast: string) {
-  void patchSettings({ appBlacklist }, toast);
+function onSaveBlacklist(appBlacklist: string[], toast: string, previous: string[]) {
+  void patchSettings({ appBlacklist }, toast, previous);
+}
+
+function onUndoBlacklist() {
+  const previous = undoBlacklist.value;
+  if (!previous || saving.value) return;
+  undoBlacklist.value = null;
+  void patchSettings({ appBlacklist: previous }, "已撤销");
 }
 
 function onBlacklistError(message: string) {
   errorMessage.value = message;
 }
+
+watch(toastMessage, (message) => {
+  if (!message) undoBlacklist.value = null;
+});
 
 async function onSaveRegistry(reset = false) {
   await patchSettings(
@@ -434,7 +459,7 @@ onUnmounted(() => {
         </button>
       </nav>
 
-      <div class="settings-content">
+      <div class="settings-content" :class="{ 'is-fixed-layout': activeSection === 'blacklist' }">
         <div v-if="loading || !snapshot" class="empty">正在加载设置…</div>
 
         <!-- 1. General & Hotkeys -->
@@ -967,8 +992,22 @@ onUnmounted(() => {
       </div>
 
       <Transition name="toast-fade">
-        <div v-if="toastMessage" class="plugin-toast" role="status">
-          {{ toastMessage }}
+        <div
+          v-if="toastMessage"
+          class="plugin-toast"
+          :class="{ 'has-action': Boolean(undoBlacklist) }"
+          role="status"
+        >
+          <span>{{ toastMessage }}</span>
+          <button
+            v-if="undoBlacklist"
+            class="blacklist-toast-undo"
+            type="button"
+            :disabled="saving"
+            @click="onUndoBlacklist"
+          >
+            撤销
+          </button>
         </div>
       </Transition>
     </div>
