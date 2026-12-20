@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Tao",
+  "productName": "Tao Launcher",
   "version": "0.4.7",
   "identifier": "app.tao.desktop",
   "build": {
@@ -13,7 +13,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "Tao",
+        "title": "Tao Launcher",
         "width": 760,
         "height": 520,
         "resizable": false,

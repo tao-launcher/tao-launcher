@@ -21,7 +21,7 @@ type SettingsSection = "general" | "blacklist" | "clipboard" | "plugins" | "syst
 const HOTKEYS = [
   {
     key: "launcherHotkey", error: "launcherHotkeyError", fallback: "Alt+Space",
-    title: "唤起主面板", description: "在任意应用或全屏空间随时唤起/隐藏 Tao",
+    title: "唤起主面板", description: "在任意应用或全屏空间随时唤起/隐藏 Tao Launcher",
   },
   {
     key: "clipboardHotkey", error: "clipboardHotkeyError", fallback: "Alt+Shift+KeyV",
@@ -648,7 +648,7 @@ onUnmounted(() => {
             <div class="settings-row">
               <div class="settings-row-info">
                 <span class="settings-label">点击外部自动隐藏</span>
-                <span class="settings-desc">点击桌面或其他应用窗口时自动收起 Tao 面板</span>
+                <span class="settings-desc">点击桌面或其他应用窗口时自动收起 Tao Launcher 面板</span>
               </div>
               <button
                 class="settings-switch"
@@ -666,7 +666,7 @@ onUnmounted(() => {
             <div class="settings-row">
               <div class="settings-row-info">
                 <span class="settings-label">登录时自动启动</span>
-                <span class="settings-desc">通过 macOS LaunchAgent 在登录系统后静默启动 Tao</span>
+                <span class="settings-desc">通过 macOS LaunchAgent 在登录系统后静默启动 Tao Launcher</span>
               </div>
               <button
                 class="settings-switch"
@@ -954,7 +954,7 @@ onUnmounted(() => {
               </div>
               <div class="settings-metric-card">
                 <span class="settings-metric-value">v{{ snapshot.version }}</span>
-                <span class="settings-metric-label">Tao 版本</span>
+                <span class="settings-metric-label">Tao Launcher 版本</span>
               </div>
             </div>
 
@@ -976,7 +976,7 @@ onUnmounted(() => {
             <div class="settings-row">
               <div class="settings-row-info">
                 <span class="settings-label">重置应用使用热度</span>
-                <span class="settings-desc">清空 Tao 记录的应用启动频次，恢复系统默认热度排序</span>
+                <span class="settings-desc">清空 Tao Launcher 记录的应用启动频次，恢复系统默认热度排序</span>
               </div>
               <button
                 class="store-btn store-btn-danger"

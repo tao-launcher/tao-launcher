@@ -1,10 +1,10 @@
 <p align="center">
-  <img src="apps/desktop/src-tauri/icons/icon.png" alt="Tao 应用图标" width="128" height="128">
+  <img src="apps/desktop/src-tauri/icons/icon.png" alt="Tao Launcher 应用图标" width="128" height="128">
 </p>
 
-# Tao · 万物由此入
+# Tao Launcher · 万物由此入
 
-Tao 是面向 macOS 14+ 的原生键盘启动器。一个全局热键唤出唯一浮层入口，统一检索应用、插件、文件、命令与剪贴板历史；插件在同一个面板内运行，`Esc` 即返。
+Tao Launcher 是面向 macOS 14+ 的原生键盘启动器。一个全局热键唤出唯一浮层入口，统一检索应用、插件、文件、命令与剪贴板历史；插件在同一个面板内运行，`Esc` 即返。
 
 > 道生一，一生二，二生三，三生万物。
 > 「道」是品牌的来处；产品只承诺一件事：**出现、完成、消失。**
@@ -39,7 +39,7 @@ Tao 是面向 macOS 14+ 的原生键盘启动器。一个全局热键唤出唯�
 
 | 快捷键 | 作用 |
 |---|---|
-| `⌥ Space` | 唤起 / 隐藏 Tao 主面板（可在设置中自定义） |
+| `⌥ Space` | 唤起 / 隐藏 Tao Launcher 主面板（可在设置中自定义） |
 | `⌥ ⇧ V` | 直接打开剪贴板历史范围（可在设置中自定义） |
 | `⌘ ,` | 打开设置 |
 | `⌘ /` | 切换搜索范围（全部 / 应用 / 命令 / 文件 / 剪贴板 / 插件） |
@@ -104,8 +104,8 @@ pnpm build
 ```
 
 打包完成后产物位于：
-- 安装镜像：`target/release/bundle/dmg/Tao_<version>_aarch64.dmg`
-- 应用本体：`target/release/bundle/macos/Tao.app`
+- 安装镜像：`target/release/bundle/dmg/Tao Launcher_<version>_aarch64.dmg`
+- 应用本体：`target/release/bundle/macos/Tao Launcher.app`
 
 ### 2. 本地打包 Universal 通用包（Apple Silicon + Intel）
 
@@ -115,21 +115,21 @@ pnpm --filter @tao/plugin-sdk build
 pnpm --filter @tao/desktop tauri build --target universal-apple-darwin
 ```
 
-产物位于 `target/universal-apple-darwin/release/bundle/dmg/Tao_<version>_universal.dmg`。
+产物位于 `target/universal-apple-darwin/release/bundle/dmg/Tao Launcher_<version>_universal.dmg`。
 
 ### 3. 安装与签名说明
-- 打开 `.dmg`，将 `Tao.app` 拖入「应用程序（`/Applications`）」。
+- 打开 `.dmg`，将 `Tao Launcher.app` 拖入「应用程序（`/Applications`）」。
 - **未签名版本分发到其他 Mac**：若首次打开被 macOS Gatekeeper 拦截，在目标机器执行一次：
   ```bash
-  xattr -cr /Applications/Tao.app
+  xattr -cr "/Applications/Tao Launcher.app"
   ```
 
 ### 4. GitHub 自动发布
 
 推送到 `master` 后，[发布工作流](.github/workflows/release.yml) 会先运行测试。检查通过后，从同一提交生成两个附件并公开发布到 [Releases](https://github.com/tao-launcher/tao-launcher/releases)。
 
-- `Tao_<版本>_universal.dmg` 支持 Apple Silicon 和 Intel，使用临时签名，未经 Apple 公证。
-- `Tao_<版本>_source.zip` 包含该提交跟踪的源码、文档和构建配置。
+- `Tao Launcher_<版本>_universal.dmg` 支持 Apple Silicon 和 Intel，使用临时签名，未经 Apple 公证。
+- `TaoLauncher_<版本>_source.zip` 包含该提交跟踪的源码、文档和构建配置。
 
 同一版本再次推送新提交时，发布标签会附加短提交号，已有版本保留。版本标签推送和重复运行的行为见[构建与发布手册](docs/build-and-release.md#6-github-actions)。
 

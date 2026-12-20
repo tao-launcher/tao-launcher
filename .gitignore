@@ -42,6 +42,7 @@ pnpm-debug.log*
 
 # Release archives and packaged plugins
 Tao_*_source.zip
+TaoLauncher_*_source.zip
 tao-plugin-sdk-*.tgz
 *.tao
 !*.tao/

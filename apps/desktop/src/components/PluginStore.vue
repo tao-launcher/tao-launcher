@@ -485,7 +485,7 @@ onUnmounted(() => {
         <template v-if="updatedLabel">
           索引更新：{{ updatedLabel }}{{ fromCache ? "（已缓存）" : "" }}
         </template>
-        <template v-else>Tao 远端插件仓库</template>
+        <template v-else>Tao Launcher 远端插件仓库</template>
       </span>
       <span class="count">
         共 {{ items.length }} 插件 · 已安装 {{ installedCount }} 个

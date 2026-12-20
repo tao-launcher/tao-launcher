@@ -1,4 +1,4 @@
-# Tao 开发、构建与发布手册
+# Tao Launcher 开发、构建与发布手册
 
 - 状态：当前通过 GitHub Actions 自动构建并发布临时签名（ad hoc）的通用 macOS DMG 与源码 ZIP；Developer ID 签名、公证与自动更新待接入。
 - 版本相关：具体配置以仓库中的 `apps/desktop/src-tauri/tauri.conf.json`、`rust-toolchain.toml` 与 `.github/workflows/` 为准。
@@ -80,8 +80,8 @@ pnpm tauri build --target universal-apple-darwin
 
 ```
 target/universal-apple-darwin/release/bundle/
-├── dmg/Tao_0.1.0_universal.dmg
-└── macos/Tao.app
+├── dmg/Tao Launcher_0.1.0_universal.dmg
+└── macos/Tao Launcher.app
 ```
 
 注意：
@@ -133,8 +133,8 @@ export APPLE_API_KEY_PATH="/path/AuthKey_XXX.p8"
 先验证产物：
 
 ```bash
-codesign --verify --deep --strict --verbose=2 Tao.app
-spctl -a -vvv -t exec Tao.app
+codesign --verify --deep --strict --verbose=2 "Tao Launcher.app"
+spctl -a -vvv -t exec "Tao Launcher.app"
 ```
 
 ### 4.3 手动公证（Tauri 自动公证失败时）
@@ -157,8 +157,8 @@ spctl -a -vvv -t install Tao_0.1.0_universal.dmg
 
 ### 4.4 验收
 
-- 在**干净** macOS（无开发证书、未运行过 Tao）上安装。
-- 首次启动不触发 Gatekeeper 阻止；系统设置隐私页出现 Tao。
+- 在**干净** macOS（无开发证书、未运行过 Tao Launcher）上安装。
+- 首次启动不触发 Gatekeeper 阻止；系统设置隐私页出现 Tao Launcher。
 - 辅助功能/完全磁盘访问授权后功能生效；更新后 TCC 状态检查。
 - `codesign -dv --verbose=4` 显示 Developer ID 与 hardened runtime。
 - 公证日志无 error；`spctl` accepted。
@@ -226,8 +226,8 @@ Tauri 会生成更新包与 `.sig`（文件名以实际输出为准）。`latest
 
 | 附件 | 内容和校验 |
 |---|---|
-| `Tao_0.4.3_universal.dmg` | 通用 macOS 应用。用 `lipo` 核对 arm64 和 x86_64 架构，用 `hdiutil verify` 验证镜像。 |
-| `Tao_0.4.3_source.zip` | 用 `git archive` 从本次构建的提交导出所有跟踪文件，用 `unzip -tq` 校验。 |
+| `Tao Launcher_0.4.3_universal.dmg` | 通用 macOS 应用。用 `lipo` 核对 arm64 和 x86_64 架构，用 `hdiutil verify` 验证镜像。 |
+| `TaoLauncher_0.4.3_source.zip` | 用 `git archive` 从本次构建的提交导出所有跟踪文件，用 `unzip -tq` 校验。 |
 
 [GitHub 还会自动提供 ZIP 和 tar.gz 两个源码下载链接](https://docs.github.com/en/repositories/releasing-projects-on-github/about-releases)。它们独立于上表的两个附件。
 

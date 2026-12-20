@@ -688,7 +688,7 @@ fn check_compatibility(entry: &RemotePluginEntry, host_version: &str) -> Option<
             return Some("无效的最低宿主版本要求".to_owned());
         };
         if cur_ver < min_ver {
-            return Some(format!("需要 Tao v{min_ver} 或更高版本"));
+            return Some(format!("需要 Tao Launcher v{min_ver} 或更高版本"));
         }
     }
     None

@@ -51,8 +51,8 @@ jobs:
             exit 1
           fi
 
-          source="$RUNNER_TEMP/Tao_${version}_source.zip"
-          git archive --format=zip --prefix="Tao_${version}/" -o "$source" "$commit"
+          source="$RUNNER_TEMP/TaoLauncher_${version}_source.zip"
+          git archive --format=zip --prefix="TaoLauncher_${version}/" -o "$source" "$commit"
           unzip -tq "$source"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "source=$source" >> "$GITHUB_OUTPUT"
@@ -99,7 +99,7 @@ jobs:
           set -euo pipefail
           if ! gh release view "$TAG" --json id >/dev/null 2>&1; then
             gh release create "$TAG" "$DMG" "$SOURCE" \
-              --target "$(git rev-parse HEAD)" --title "Tao $TAG" \
+              --target "$(git rev-parse HEAD)" --title "Tao Launcher $TAG" \
               --notes "适用于 macOS 14 及以上版本，支持 Apple Silicon 和 Intel。DMG 使用临时签名，未经 Apple 公证。源码 ZIP 与安装包来自同一提交。"
           fi
           # A rerun may find a completed release. Never overwrite its assets.

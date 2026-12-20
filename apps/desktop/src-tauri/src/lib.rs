@@ -190,5 +190,5 @@ pub fn run() {
             }
         })
         .run(tauri::generate_context!())
-        .expect("error while running Tao");
+        .expect("error while running Tao Launcher");
 }

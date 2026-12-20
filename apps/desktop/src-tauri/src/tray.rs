@@ -16,12 +16,12 @@ use crate::state::{
 };
 
 pub fn build_tray(app: &mut tauri::App) -> tauri::Result<()> {
-    let open = MenuItem::with_id(app, "open", "打开 Tao", true, None::<&str>)?;
+    let open = MenuItem::with_id(app, "open", "打开 Tao Launcher", true, None::<&str>)?;
     let clipboard = MenuItem::with_id(app, "clipboard", "剪贴板历史", true, None::<&str>)?;
     let store = MenuItem::with_id(app, "store", "插件商店", true, None::<&str>)?;
     let settings = MenuItem::with_id(app, "settings", "设置…", true, None::<&str>)?;
     let reindex = MenuItem::with_id(app, "reindex", "重新索引应用", true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", "退出 Tao", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "退出 Tao Launcher", true, None::<&str>)?;
     let menu = Menu::with_items(
         app,
         &[&open, &clipboard, &store, &settings, &reindex, &quit],

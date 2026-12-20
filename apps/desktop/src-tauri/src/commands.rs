@@ -337,7 +337,12 @@ fn command_items(query: &str) -> Vec<ResultItem> {
                 "命令 · 在访达中打开本地插件文件夹",
                 &["plugins dir", "plugin folder"],
             ),
-            Command::new("cmd:quit", "退出 Tao", "命令 · 退出应用", &["quit", "exit"]),
+            Command::new(
+                "cmd:quit",
+                "退出 Tao Launcher",
+                "命令 · 退出应用",
+                &["quit", "exit"],
+            ),
         ]
     });
 
