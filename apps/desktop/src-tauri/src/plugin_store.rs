@@ -19,7 +19,7 @@ use crate::state::{AppState, reload_plugins};
 use crate::tasks::blocking;
 
 pub const DEFAULT_PLUGIN_REGISTRY_URL: &str =
-    "https://github.com/DongXiaojian/tao-plugins/releases/latest/download/registry.json";
+    "https://github.com/tao-launcher/tao-plugins/releases/latest/download/registry.json";
 
 const REGISTRY_CACHE_TTL: Duration = Duration::from_secs(10 * 60);
 const REGISTRY_TIMEOUT_SECS: u64 = 15;
@@ -800,19 +800,19 @@ mod tests {
     #[test]
     fn normalizes_github_repo_and_page_urls_to_latest_registry() {
         let expected =
-            "https://github.com/DongXiaojian/tao-plugins/releases/latest/download/registry.json";
+            "https://github.com/tao-launcher/tao-plugins/releases/latest/download/registry.json";
         for input in [
-            "https://github.com/DongXiaojian/tao-plugins",
-            "https://github.com/DongXiaojian/tao-plugins.git",
-            "https://github.com/DongXiaojian/tao-plugins/actions",
-            "https://github.com/DongXiaojian/tao-plugins/releases",
-            "git@github.com:DongXiaojian/tao-plugins.git",
+            "https://github.com/tao-launcher/tao-plugins",
+            "https://github.com/tao-launcher/tao-plugins.git",
+            "https://github.com/tao-launcher/tao-plugins/actions",
+            "https://github.com/tao-launcher/tao-plugins/releases",
+            "git@github.com:tao-launcher/tao-plugins.git",
         ] {
             assert_eq!(normalize_registry_url(input).unwrap().as_str(), expected);
         }
 
         let pinned =
-            "https://github.com/DongXiaojian/tao-plugins/releases/download/v0.2.0/registry.json";
+            "https://github.com/tao-launcher/tao-plugins/releases/download/v0.2.0/registry.json";
         assert_eq!(normalize_registry_url(pinned).unwrap().as_str(), pinned);
     }
 

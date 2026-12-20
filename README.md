@@ -29,7 +29,7 @@ Tao 是面向 macOS 14+ 的原生键盘启动器。一个全局热键唤出唯�
 - **Tao v1 原生插件底座与远端商店**
   - `taoplugin://` 自定义协议 + HTML CSP 沙箱加载多文件插件，提供零依赖 SDK [`@tao/plugin-sdk`](packages/plugin-sdk) 与共享毛玻璃样式 `theme.css`。
   - 声明式权限代理：`storage`、`clipboard.read/write`、`openExternal`、`ui.setHeight/toast/close` 及 Rust 侧代理的 `http.fetch`（强制 HTTPS 与 `networkAllow` 域名/通配符白名单）。
-  - 内置远端插件商店（默认源 [`DongXiaojian/tao-plugins`](https://github.com/DongXiaojian/tao-plugins)，支持自定义仓库源或 GitHub 仓库地址），支持 SHA-256 校验、防路径穿越安全解压与一键安装/更新/卸载及热重载。仓库不可用时仍可打开本地插件、卸载用户安装的插件。
+  - 内置远端插件商店（默认源 [`tao-launcher/tao-plugins`](https://github.com/tao-launcher/tao-plugins)，支持自定义仓库源或 GitHub 仓库地址），支持 SHA-256 校验、防路径穿越安全解压与一键安装/更新/卸载及热重载。仓库不可用时仍可打开本地插件、卸载用户安装的插件。
 - **面板内嵌设置**
   - 支持全局热键录制（含冲突检测与自动回滚）、深浅色主题覆盖（同步作用于所有插件）、应用图标三档切换（默认纯黑极夜，支持纯黑极夜 / 羊脂暖白 / 跟随外观主题运行时无损切换）、默认应用行数、智能推断插件开关、点击外部自动隐藏开关、macOS LaunchAgent 开机自启、剪贴板管理、仓库源设置、辅助功能权限检测与使用热度重置。
 
@@ -137,7 +137,7 @@ pnpm --filter @tao/desktop tauri build --target universal-apple-darwin
 
 ## 插件开发简述
 
-每个原生插件是一个包含 `plugin.json` 与 HTML 入口的独立目录（参考内置示例 [plugins/examples/json-format](plugins/examples/json-format)、[plugins/examples/stock-monitor](plugins/examples/stock-monitor) 与远端插件仓库 [`DongXiaojian/tao-plugins`](https://github.com/DongXiaojian/tao-plugins)）：
+每个原生插件是一个包含 `plugin.json` 与 HTML 入口的独立目录（参考内置示例 [plugins/examples/json-format](plugins/examples/json-format)、[plugins/examples/stock-monitor](plugins/examples/stock-monitor) 与远端插件仓库 [`tao-launcher/tao-plugins`](https://github.com/tao-launcher/tao-plugins)）：
 
 ```json
 {
