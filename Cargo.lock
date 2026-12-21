@@ -3905,14 +3905,14 @@ dependencies = [
 
 [[package]]
 name = "tao-core"
-version = "0.4.7"
+version = "0.4.8"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "tao-desktop"
-version = "0.4.7"
+version = "0.4.8"
 dependencies = [
  "crc32fast",
  "flate2",
@@ -3951,7 +3951,7 @@ dependencies = [
 
 [[package]]
 name = "tao-platform"
-version = "0.4.7"
+version = "0.4.8"
 dependencies = [
  "base64 0.23.1",
  "block2",
@@ -3965,7 +3965,7 @@ dependencies = [
 
 [[package]]
 name = "tao-plugin-host"
-version = "0.4.7"
+version = "0.4.8"
 dependencies = [
  "regex",
  "serde",
@@ -3978,7 +3978,7 @@ dependencies = [
 
 [[package]]
 name = "tao-search"
-version = "0.4.7"
+version = "0.4.8"
 dependencies = [
  "pinyin",
  "plist",

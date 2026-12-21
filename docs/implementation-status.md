@@ -1,7 +1,7 @@
 # Tao Launcher 实现状态
 
-- 更新：2026-12-18
-- 当前版本为 0.4.7。macOS 安装包使用临时签名，尚未进行 Apple 公证。
+- 更新：2026-12-21
+- 当前版本为 0.4.8。macOS 安装包使用临时签名，尚未进行 Apple 公证。
 - 编译：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、前端 `pnpm --filter @tao/desktop build` 通过
 
 ---
