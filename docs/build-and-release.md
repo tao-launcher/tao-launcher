@@ -222,17 +222,17 @@ Tauri 会生成更新包与 `.sig`（文件名以实际输出为准）。`latest
 
 ### 6.2 自动发布
 
-推送到 `master` 或推送与 `apps/desktop/src-tauri/tauri.conf.json` 版本匹配的 `v*` 标签时，检查通过后会在 macOS 上构建并自动公开发布。以 `0.4.3` 为例，工作流上传两个文件。
+推送到 `master` 或推送与 `apps/desktop/src-tauri/tauri.conf.json` 版本匹配的 `v*` 标签时，检查通过后会在 macOS 上构建并自动公开发布。工作流将本地构建的 DMG 复制为不含空格的发布文件，避免 GitHub 改写文件名。应用名仍为 `Tao Launcher.app`。
 
 | 附件 | 内容和校验 |
 |---|---|
-| `Tao Launcher_0.4.3_universal.dmg` | 通用 macOS 应用。用 `lipo` 核对 arm64 和 x86_64 架构，用 `hdiutil verify` 验证镜像。 |
-| `TaoLauncher_0.4.3_source.zip` | 用 `git archive` 从本次构建的提交导出所有跟踪文件，用 `unzip -tq` 校验。 |
+| `TaoLauncher_<版本>_universal.dmg` | 通用 macOS 应用。用 `lipo` 核对 arm64 和 x86_64 架构，用 `hdiutil verify` 验证上传的镜像。 |
+| `TaoLauncher_<版本>_source.zip` | 用 `git archive` 从本次构建的提交导出所有跟踪文件，用 `unzip -tq` 校验。 |
 
 [GitHub 还会自动提供 ZIP 和 tar.gz 两个源码下载链接](https://docs.github.com/en/repositories/releasing-projects-on-github/about-releases)。它们独立于上表的两个附件。
 
-- 本版本第一次发布使用 `v0.4.3`。同版本的新提交使用 `v0.4.3-build.<12 位提交号>`，保留原标签和已发布附件。
-- 手动推送的版本标签必须与应用版本一致。重复运行时会核对已有 Release 的公开状态和附件，避免重复上传。
+- 首次发布使用 `v<版本>`。同版本的新提交使用 `v<版本>-build.<12 位提交号>`，保留原标签和已发布附件。
+- 手动推送的版本标签必须与应用版本一致。工作流会确认 Release 已公开、仅有两个指定名称的附件且文件均非空。校验已有 Release 时也接受旧文件名 `Tao.Launcher_<版本>_universal.dmg`，不会覆盖已有附件。
 - 安装包使用 ad hoc 临时签名，尚未接入 Developer ID 和 Apple 公证。发布所需的 GitHub 令牌由 Actions 提供。
 
 ### 6.3 后续接入 Developer ID、公证和自动更新时可用的 Secrets

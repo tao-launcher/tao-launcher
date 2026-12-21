@@ -128,7 +128,7 @@ pnpm --filter @tao/desktop tauri build --target universal-apple-darwin
 
 推送到 `master` 后，[发布工作流](.github/workflows/release.yml) 会先运行测试。检查通过后，从同一提交生成两个附件并公开发布到 [Releases](https://github.com/tao-launcher/tao-launcher/releases)。
 
-- `Tao Launcher_<版本>_universal.dmg` 支持 Apple Silicon 和 Intel，使用临时签名，未经 Apple 公证。
+- `TaoLauncher_<版本>_universal.dmg` 支持 Apple Silicon 和 Intel，使用临时签名，未经 Apple 公证。
 - `TaoLauncher_<版本>_source.zip` 包含该提交跟踪的源码、文档和构建配置。
 
 同一版本再次推送新提交时，发布标签会附加短提交号，已有版本保留。版本标签推送和重复运行的行为见[构建与发布手册](docs/build-and-release.md#6-github-actions)。

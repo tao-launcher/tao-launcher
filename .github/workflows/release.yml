@@ -54,6 +54,7 @@ jobs:
           source="$RUNNER_TEMP/TaoLauncher_${version}_source.zip"
           git archive --format=zip --prefix="TaoLauncher_${version}/" -o "$source" "$commit"
           unzip -tq "$source"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "source=$source" >> "$GITHUB_OUTPUT"
 
@@ -78,15 +79,22 @@ jobs:
         shell: bash
         env:
           APPLE_SIGNING_IDENTITY: "-"
+          APP_VERSION: ${{ steps.package.outputs.version }}
         run: |
           set -euo pipefail
           pnpm --filter @tao/desktop tauri build --ci --target universal-apple-darwin --bundles dmg
           output=target/universal-apple-darwin/release
           lipo "$output/tao-desktop" -verify_arch arm64 x86_64
           images=("$output"/bundle/dmg/*.dmg)
-          [[ ${#images[@]} == 1 && -s "${images[0]}" ]]
-          hdiutil verify "${images[0]}"
-          echo "dmg=${images[0]}" >> "$GITHUB_OUTPUT"
+          if [[ ${#images[@]} -ne 1 || ! -s "${images[0]}" ]]; then
+            echo "::error::Expected one non-empty DMG in $output/bundle/dmg"
+            exit 1
+          fi
+          # GitHub rewrites spaces in asset names. Keep Tauri's local filename intact.
+          dmg="$RUNNER_TEMP/TaoLauncher_${APP_VERSION}_universal.dmg"
+          cp "${images[0]}" "$dmg"
+          hdiutil verify "$dmg"
+          echo "dmg=$dmg" >> "$GITHUB_OUTPUT"
 
       - name: Publish both packages together
         shell: bash
@@ -97,13 +105,22 @@ jobs:
           DMG: ${{ steps.macos.outputs.dmg }}
         run: |
           set -euo pipefail
-          if ! gh release view "$TAG" --json id >/dev/null 2>&1; then
+          dmg_name="${DMG##*/}"
+          legacy_dmg=""
+          if gh release view "$TAG" --json id >/dev/null 2>&1; then
+            # Older releases used the GitHub-normalized name. Never replace their assets.
+            legacy_dmg="Tao.Launcher_${dmg_name#TaoLauncher_}"
+          else
             gh release create "$TAG" "$DMG" "$SOURCE" \
               --target "$(git rev-parse HEAD)" --title "Tao Launcher $TAG" \
               --notes "适用于 macOS 14 及以上版本，支持 Apple Silicon 和 Intel。DMG 使用临时签名，未经 Apple 公证。源码 ZIP 与安装包来自同一提交。"
           fi
-          # A rerun may find a completed release. Never overwrite its assets.
           gh release view "$TAG" --json isDraft,assets,url |
-            jq -er --arg dmg "${DMG##*/}" --arg src "${SOURCE##*/}" '
-              select(.isDraft == false and
-                ([.assets[] | select(.size > 0) | .name] | sort) == ([$dmg, $src] | sort)) | .url'
+            jq -er --arg dmg "$dmg_name" --arg legacy "$legacy_dmg" --arg src "${SOURCE##*/}" '
+              if .isDraft == false and (.assets | length == 2) and
+                 all(.assets[]; .size > 0) and
+                 any(.assets[]; .name == $src) and
+                 any(.assets[]; .name == $dmg or ($legacy != "" and .name == $legacy))
+              then .url
+              else error("Expected a published release with non-empty \($dmg) and \($src). Got draft=\(.isDraft), assets=\(.assets | map({name, size}))")
+              end'
